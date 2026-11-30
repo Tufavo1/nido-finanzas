@@ -216,6 +216,7 @@ class UpdateService(
             if (inspector.packageName(file) != ownPackage) throw UpdateException(UpdateError.WRONG_PACKAGE)
             val code = inspector.versionCode(file) ?: throw UpdateException(UpdateError.INVALID_FORMAT)
             if (code <= installedCode()) throw UpdateException(UpdateError.DOWNGRADE)
+            if (code != info.versionCode) throw UpdateException(UpdateError.INVALID_FORMAT)
             if (!inspector.sameSignature(file)) throw UpdateException(UpdateError.WRONG_SIGNATURE)
             pendingSha256 = expected
         } catch (e: UpdateException) {
