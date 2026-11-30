@@ -1,6 +1,6 @@
 import EmptyState from '../components/EmptyState'
 import ScreenHelp from '../components/ScreenHelp'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Household } from '../App'
 import type { Expense, HouseholdData } from '../lib/data'
 import ScopeBar from '../components/ScopeBar'
@@ -26,8 +26,8 @@ import Modal from '../components/Modal'
 import Spin from '../components/Spin'
 import { useDesktop } from '../lib/useDesktop'
 import ExpenseToDebt from '../components/ExpenseToDebt'
-import { ConvertError, canConvertToDebt, undoExpenseToDebt } from '../lib/expenseToDebt'
-import { convertExpenseInDb, reinsertExpense, removePayment } from '../lib/expenseToDebtDb'
+import { canConvertToDebt } from '../lib/expenseToDebt'
+import { convertExpenseInDb, undoExpenseInDb } from '../lib/expenseToDebtDb'
 import type { DebtDest } from '../lib/expenseToDebtDb'
 
 export default function Expenses({
@@ -223,33 +223,32 @@ export default function Expenses({
 
   const [toDebt, setToDebt] = useState(false)
   const [converting, setConverting] = useState(false)
+  const conversionInFlight = useRef(false)
 
-  /** «Fue pago de una deuda»: pago primero, gasto fuera después; si el borrado falla se retira el pago. */
+  /** Convierte y revierte a través de RPC transaccionales. */
   async function convert(e: Expense, dest: DebtDest) {
+    if (conversionInFlight.current) return
+    conversionInFlight.current = true
     setConverting(true)
     setError(null)
     try {
-      const r = await convertExpenseInDb({ householdId: hh.household.id, meId: hh.me.user_id, expense: e, dest })
+      const r = await convertExpenseInDb({ meId: hh.me.user_id, expense: e, dest })
       setSelExp(null)
       setToDebt(false)
       onToast('Listo, ahora cuenta como pago de deuda\nSe quitó de tus gastos.', 'success', {
         label: 'Deshacer',
         onAction: () => {
-          void undoExpenseToDebt({ reinsertExpense: () => reinsertExpense(e, data.debts), deletePayment: () => removePayment(r.paymentId) })
+          void undoExpenseInDb(hh.me.user_id, r)
             .then(() => data.refresh())
             .then(() => onToast('Deshecho\nVolvió a tus gastos.', 'info'))
             .catch(() => onToast('No se pudo deshacer\nRevisa tu conexión e inténtalo de nuevo.', 'error'))
         },
       })
       await data.refresh()
-    } catch (err) {
-      const stage = err instanceof ConvertError ? err.stage : 'payment'
-      setError(
-        stage === 'compensate'
-          ? 'No pudimos terminar el cambio y puede verse doble. Revisa tus gastos y tus pagos de deuda.'
-          : 'No se pudo pasar el gasto a pago de deuda. No se cambió nada; revisa tu conexión e intenta de nuevo.',
-      )
+    } catch {
+      setError('No pudimos confirmar la conversión. Revisa tus gastos e intenta de nuevo con la misma deuda.')
     } finally {
+      conversionInFlight.current = false
       setConverting(false)
     }
   }
@@ -866,7 +865,7 @@ export default function Expenses({
                     <ExpenseToDebt
                       amount={selExpRow.amount}
                       note={selExpRow.note ?? ''}
-                      debts={data.debts.filter((x) => !x.archived)}
+                      debts={data.debts.filter((x) => !x.archived && (x.owner_id === null || x.owner_id === hh.me.user_id))}
                       busy={converting}
                       onConfirm={(dest) => void convert(selExpRow, dest)}
                       onCancel={() => setToDebt(false)}

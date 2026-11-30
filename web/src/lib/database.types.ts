@@ -401,6 +401,18 @@ isOneToOne: false
             [_ in never]: never
           }
           Functions: {
+            "convert_expense_to_debt": {
+              Args: { p_request_uuid: string; p_expense_id: string; p_debt_id?: string; p_new_name?: string; p_new_balance?: number; p_share_payment?: boolean };
+              Returns: Json
+            },
+            "undo_expense_to_debt": {
+              Args: { p_request_uuid: string; p_undo_request_uuid: string };
+              Returns: Json
+            },
+            "expense_debt_conversion_status": {
+              Args: { p_request_uuid?: string };
+              Returns: Json[]
+            },
             "apply_recurring":
 { Args: Record<PropertyKey, never>; Returns: number
                            },

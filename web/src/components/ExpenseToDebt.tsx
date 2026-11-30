@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { Choices } from './RoutedMovement'
 import { matchDebt, preselectDebt } from '../lib/debtMatch'
+import type { DebtDest } from '../lib/expenseToDebtDb'
 import type { DebtLite } from '../lib/debtMatch'
 import { money } from '../lib/format'
 import { digitsOnly, dots } from '../lib/ui'
@@ -14,7 +15,7 @@ interface Props {
   note: string
   debts: DebtLite[]
   busy: boolean
-  onConfirm: (dest: { debtId: string } | { name: string; balance: number }) => void
+  onConfirm: (dest: DebtDest) => void
   onCancel: () => void
 }
 
@@ -25,7 +26,9 @@ export default function ExpenseToDebt({ amount, note, debts, busy, onConfirm, on
   const [name, setName] = useState(note)
   const [balance, setBalance] = useState('')
   const bal = Number(balance) || 0
-  const ready = target === 'debt' ? debtId !== null : name.trim() !== '' && bal > 0
+  const selected = debts.find((debt) => debt.id === debtId)
+  const sharePayment = target === 'debt' && selected?.owner_id === null
+  const ready = target === 'debt' ? !!selected : name.trim() !== '' && bal > 0
   return (
     <div className="stack">
       <strong>{`¿A qué deuda fue este pago de ${money(amount)}?`}</strong>
@@ -55,9 +58,11 @@ export default function ExpenseToDebt({ amount, note, debts, busy, onConfirm, on
           </div>
         </div>
       )}
+      {sharePayment && <span className="muted small-text">El pago quedará visible en la deuda compartida del hogar.</span>}
+      {target === 'new' && <span className="muted small-text">La deuda nueva será personal.</span>}
       {!ready && <span className="muted small-text" id="etd-hint">{target === 'debt' ? 'Elige una deuda para guardar.' : 'Escribe el nombre y cuánto debes.'}</span>}
       <div className="stack tight">
-        <button type="button" className="btn" disabled={busy || !ready} aria-describedby={ready ? undefined : 'etd-hint'} onClick={() => onConfirm(target === 'debt' ? { debtId: debtId! } : { name: name.trim(), balance: bal })}>
+        <button type="button" className="btn" disabled={busy || !ready} aria-describedby={ready ? undefined : 'etd-hint'} onClick={() => onConfirm(target === 'debt' ? { debtId: debtId!, sharePayment } : { name: name.trim(), balance: bal })}>
           Guardar como pago
         </button>
         <button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>

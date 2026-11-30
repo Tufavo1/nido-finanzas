@@ -8,11 +8,12 @@ export interface ExpenseLite {
   amount: number
   spent_on: string
   paid_by: string
+  created_by?: string
   shared: boolean
 }
 
 /** Solo los gastos propios y personales: uno compartido cuenta también en la parte de tu pareja, y uno ajeno la base no deja borrarlo. */
-export const canConvertToDebt = (e: ExpenseLite, meId: string): boolean => e.paid_by === meId && !e.shared
+export const canConvertToDebt = (e: ExpenseLite, meId: string): boolean => e.paid_by === meId && (e.created_by ?? meId) === meId && !e.shared
 
 /** Id estable del pago nacido de un gasto: repetir la acción no duplica el pago. */
 export const paymentIdOfExpense = (expenseId: string): string => draftExpenseId(`pago-de-gasto:${expenseId}`)
