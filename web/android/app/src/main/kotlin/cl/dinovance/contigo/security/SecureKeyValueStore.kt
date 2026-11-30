@@ -2,6 +2,7 @@
 package cl.dinovance.contigo.security
 
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 
 /**
@@ -17,15 +18,20 @@ class SecureKeyValueStore(
     /**
      * null si no hay valor. Keystore invalidado (cambio de bloqueo, restauracion) o archivo dañado: ilegible para siempre, se aparta
      * en cuarentena (.bad) y se responde «no hay valor»: la app pide iniciar sesion de nuevo en vez de fallar en bucle (H-16).
+     * Con preserveUnreadable, la cola conserva el bloque y propaga cualquier error de lectura.
      * Un fallo PASAJERO (Keystore ocupado) se propaga sin tocar el archivo: no se pierde la sesion ni la cola (A1).
      */
-    fun get(key: String): String? {
+    fun get(key: String, preserveUnreadable: Boolean = false): String? {
         val storage = storageFor(key)
-        val bytes = storage.read() ?: return null
+        val bytes = storage.read()
+        if (bytes == null) {
+            if (preserveUnreadable && storage.hasQuarantine()) throw IOException("El bloque anterior no se pudo leer")
+            return null
+        }
         return try {
             String(cipher.decrypt(bytes), Charsets.UTF_8)
         } catch (e: Exception) {
-            if (!UnreadableData.isPermanent(e)) throw e
+            if (preserveUnreadable || !UnreadableData.isPermanent(e)) throw e
             storage.quarantine()
             null
         }

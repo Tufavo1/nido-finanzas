@@ -53,10 +53,11 @@ describe('planDrafts', () => {
       expect(p.ask.map((d) => d.id)).toEqual(['a'])
     }
   })
-  it('CMR: compra confirmada en la notificación con el total ($30.000 en 3 cuotas de $10.000) se guarda una vez', () => {
+  it('CMR: compra en cuotas con total confirmado requiere elegir la tarjeta', () => {
     const cmr = draft({ id: 'cmr', amountClp: 30_000, merchant: 'Almacen Demo', status: 'CONFIRMED', installmentRole: 'PURCHASE', installmentCount: 3, installmentValueClp: 10_000 })
     const p = planDrafts([cmr], DEFAULT_CAPTURE_CONFIG, ctx, new Set())
-    expect(p.auto.map((d) => d.id)).toEqual(['cmr'])
+    expect(p.auto).toEqual([])
+    expect(p.ask).toEqual([cmr])
     const form = candidateToDraft(cmr, { paidBy: 'u1', shared: false, categories: ctx.categories, history: ctx.history })
     expect(form).toMatchObject({ amount: 30_000, note: 'Almacen Demo (3 cuotas de $10.000)', shared: false, paymentMethod: 'tarjeta', category_id: 'c1' })
     const row = expenseRow('h1', draftExpenseId('cmr'), form, 'u1')

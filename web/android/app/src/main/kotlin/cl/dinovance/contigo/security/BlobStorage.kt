@@ -11,6 +11,8 @@ interface BlobStorage {
 
     fun write(bytes: ByteArray)
 
+    fun hasQuarantine(): Boolean = false
+
     fun delete()
 
     /** Datos ilegibles para siempre (clave perdida, archivo dañado): se apartan en vez de borrarse. */
@@ -18,7 +20,7 @@ interface BlobStorage {
 }
 
 /** Archivo con escritura atómica: un corte de luz a medio guardar no deja el archivo a medias. */
-class AtomicFileStorage(file: File) : BlobStorage {
+class AtomicFileStorage(private val file: File) : BlobStorage {
     private val atomic = AtomicFile(file)
     // Copia apartada de un bloque ilegible (A1): una sola por archivo; cerrar sesion o borrar la clave tambien la borra.
     private val bad = File(file.path + ".bad")
@@ -26,6 +28,7 @@ class AtomicFileStorage(file: File) : BlobStorage {
     override fun read(): ByteArray? = try {
         atomic.readFully()
     } catch (e: java.io.FileNotFoundException) {
+        if (file.exists()) throw e
         null
     }
 
@@ -33,12 +36,17 @@ class AtomicFileStorage(file: File) : BlobStorage {
         val out = atomic.startWrite()
         try {
             out.write(bytes)
+            out.fd.sync()
             atomic.finishWrite(out)
         } catch (e: IOException) {
             atomic.failWrite(out)
             throw e
         }
+        // AtomicFile registra algunos errores de finalización sin lanzar una excepción.
+        if (!file.readBytes().contentEquals(bytes)) throw IOException("No se confirmó la escritura atómica")
     }
+
+    override fun hasQuarantine(): Boolean = bad.exists()
 
     override fun delete() {
         atomic.delete()

@@ -1,13 +1,18 @@
 // Copyright (c) 2026 Dinovance
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import type { DebtLite } from '../lib/debtMatch'
 import Spin from './Spin'
-import { money } from '../lib/format'
+import { todayISO, money } from '../lib/format'
 import { digitsOnly } from '../lib/ui'
+import { captureReviewBlocker } from '../lib/capturePresentation'
 import { confirmBlocker } from '../lib/confirmForm'
+import { resolveSpentOn } from '../lib/register'
 import { haptic } from '../lib/haptics'
 import type { ExpenseDraft } from '../lib/candidates'
 import type { Tables } from '../lib/database.types'
+import { markDirty } from '../lib/dirtyForms'
+import { sameExpenseDraft } from '../lib/offlineQueue'
 import { logError } from '../lib/safeLog'
 import { isLowTotal, purchaseLabel, totalBlocker, totalHint } from '../lib/installments'
 import type { InstallmentInfo } from '../lib/installments'
@@ -20,36 +25,53 @@ interface Props {
   /** Compra en cuotas detectada (null = gasto normal) */
   installment?: InstallmentInfo | null
   /** Guarda el gasto; si falla, lanza el error y la pantalla lo muestra sin perder lo escrito */
-  onConfirm: (d: ExpenseDraft) => Promise<void>
+  ambiguousAmount?: boolean
+  merchant?: string | null
+  cards?: DebtLite[]
+  onConfirm: (d: ExpenseDraft, remember: boolean) => Promise<void>
   /** Descarta el borrador (el botón atrás lo conserva en la cola) */
   onDiscard: () => void
 }
 
 /** «Confirmar gasto»: todo viene precargado; la persona corrige lo que haga falta y toca Confirmar. */
-export default function ConfirmExpense({ draft, categories, members, installment = null, onConfirm, onDiscard }: Props) {
+export default function ConfirmExpense({ draft, categories, members, installment = null, ambiguousAmount, merchant, cards = [], onConfirm, onDiscard }: Props) {
   const [form, setForm] = useState(draft)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmedLow, setConfirmedLow] = useState(false)
+  const [confirmedAmount, setConfirmedAmount] = useState(false)
+  const [scope, setScope] = useState('')
+  const [remember, setRemember] = useState(false)
+  const running = useRef(false)
+  const paidBy = scope === 'personal' ? draft.paid_by : form.paid_by
+  const availableCards = cards.filter((card) => !card.owner_id || card.owner_id === paidBy)
+  const dirty = scope !== '' || remember || confirmedAmount || busy || !sameExpenseDraft(form, draft)
+  useEffect(() => dirty ? markDirty('confirm-expense') : undefined, [dirty])
   const needsTotal = installment?.kind === 'NO_TOTAL'
   const low = needsTotal && isLowTotal(installment, form.amount)
   // Si solo se conoce la cuota, el total es obligatorio y se revisa antes que lo demás
-  const blocker = (needsTotal ? totalBlocker(installment, form.amount, confirmedLow) : null) ?? confirmBlocker({ amount: form.amount, note: form.note, categoryId: form.category_id, paidBy: form.paid_by }, members.map((m) => m.user_id))
+  const hasCard = availableCards.some((card) => card.id === form.cardDebtId)
+  const blocker = (needsTotal ? totalBlocker(installment, form.amount, confirmedLow) : null)
+    ?? captureReviewBlocker({ ambiguousAmount: !!ambiguousAmount, confirmedAmount, requiresCard: !!installment, hasCard, scope })
+    ?? (!resolveSpentOn(form.spent_on, todayISO()) ? 'Indica una fecha válida.' : null)
+    ?? confirmBlocker({ amount: form.amount, note: form.note, categoryId: form.category_id, paidBy: form.paid_by }, members.map((m) => m.user_id))
   const set = <K extends keyof ExpenseDraft>(k: K, v: ExpenseDraft[K]) => setForm((f) => ({ ...f, [k]: v }))
 
   async function submit(e: FormEvent) {
     e.preventDefault()
-    if (blocker || busy) return
+    if (blocker || running.current) return
+    running.current = true
     setBusy(true)
     setError(null)
     try {
-      await onConfirm(form)
+      await onConfirm({ ...form, shared: scope === 'shared', paid_by: paidBy, ...(form.paymentMethod === 'tarjeta' ? { cardDebtId: hasCard ? form.cardDebtId : null } : {}) }, remember)
       haptic('success')
     } catch (err) {
       logError(err, 'ConfirmExpense')
       haptic('error')
       setError('No pudimos guardar el gasto. Revisa tu conexión y vuelve a intentarlo: no perdiste nada de lo que escribiste.')
     } finally {
+      running.current = false
       setBusy(false)
     }
   }
@@ -74,9 +96,13 @@ export default function ConfirmExpense({ draft, categories, members, installment
           <input id="cf-amount" className="input" inputMode="numeric" autoComplete="off" value={form.amount || ''} onChange={(e) => {
               set('amount', Number(digitsOnly(e.target.value)))
               setConfirmedLow(false)
+              setConfirmedAmount(false)
             }}
           />
         </div>
+        {ambiguousAmount && (
+          <label className="row"><input type="checkbox" checked={confirmedAmount} onChange={(e) => setConfirmedAmount(e.target.checked)} /> Confirmo que este es el monto correcto</label>
+        )}
         {low && (
           <label className="row">
             <input type="checkbox" checked={confirmedLow} onChange={(e) => setConfirmedLow(e.target.checked)} />
@@ -98,7 +124,20 @@ export default function ConfirmExpense({ draft, categories, members, installment
             ))}
           </select>
         </div>
-        {members.length > 1 && (
+        <label className="field">Fecha del gasto
+          <input type="date" className="input" value={form.spent_on} max={todayISO()} onChange={(e) => set('spent_on', e.target.value)} />
+        </label>
+        {merchant && form.category_id && (
+          <label className="row"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Recordar esta categoría para este comercio</label>
+        )}
+        <label className="field">Alcance del gasto
+          <select className="input" value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="">Elige el alcance</option>
+            <option value="personal">Personal</option>
+            <option value="shared">Compartido</option>
+          </select>
+        </label>
+        {scope === 'shared' && members.length > 1 && (
           <div className="field">
             <label htmlFor="cf-paid">Quién pagó</label>
             <select id="cf-paid" className="input" value={form.paid_by} onChange={(e) => set('paid_by', e.target.value)}>
@@ -110,10 +149,15 @@ export default function ConfirmExpense({ draft, categories, members, installment
             </select>
           </div>
         )}
-        <div className="row between">
-          <span id="cf-shared-label">¿Es un gasto compartido?</span>
-          <button type="button" role="switch" className="switch" aria-checked={form.shared} aria-labelledby="cf-shared-label" onClick={() => set('shared', !form.shared)} />
-        </div>
+        {form.paymentMethod === 'tarjeta' && (
+          <label className="field">Tarjeta
+            <select className="input" value={availableCards.some((card) => card.id === form.cardDebtId) ? form.cardDebtId ?? '' : ''} onChange={(e) => set('cardDebtId', e.target.value || null)}>
+              <option value="">{installment ? 'Elige la tarjeta' : 'Sin asociar'}</option>
+              {availableCards.map((card) => <option key={card.id} value={card.id}>{card.name}</option>)}
+            </select>
+            {installment && availableCards.length === 0 && <span className="muted">Agrega una tarjeta en Deudas y vuelve a este movimiento.</span>}
+          </label>
+        )}
         {error && (
           <p id="confirm-error" role="alert" className="error">
             {error}

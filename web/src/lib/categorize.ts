@@ -13,6 +13,7 @@ interface Cat {
 interface Past {
   note: string | null
   category_id: string
+  remembered?: boolean
 }
 
 /** Palabras del nombre de la categoría → comercios que suelen ir ahí. «hogar» va antes para que «metrogas» no caiga en «metro». */
@@ -40,7 +41,7 @@ const KNOWN: { category: string; words: string[] }[] = [
 ]
 
 /** Minúsculas, sin tildes ni signos */
-const norm = (s: string) =>
+export const merchantKey = (s: string) =>
   s
     .toLowerCase()
     .normalize('NFD')
@@ -52,7 +53,7 @@ const norm = (s: string) =>
 function mostUsed(history: Past[], valid: Set<string>, match: (note: string) => boolean): string | null {
   const count = new Map<string, number>()
   for (const h of history) {
-    if (!h.note || !valid.has(h.category_id) || !match(norm(h.note))) continue
+    if (!h.note || !valid.has(h.category_id) || !match(merchantKey(h.note))) continue
     count.set(h.category_id, (count.get(h.category_id) ?? 0) + 1)
   }
   let best: string | null = null
@@ -60,19 +61,20 @@ function mostUsed(history: Past[], valid: Set<string>, match: (note: string) => 
   return best
 }
 
-/** Solo lo aprendido del historial (mismo nombre o misma cadena); la lista fija de comercios no cuenta. */
+export function rememberedCategory(note: string, categories: Cat[], history: Past[]): string | null {
+  const key = merchantKey(note)
+  if (!key) return null
+  return history.find((entry) => entry.remembered && entry.note && merchantKey(entry.note) === key
+    && categories.some((category) => category.id === entry.category_id))?.category_id ?? null
+}
+
+/** Coincidencia con el nombre completo normalizado. */
 export function learnedCategory(note: string, categories: Cat[], history: Past[]): string | null {
-  const n = norm(note)
+  const n = merchantKey(note)
   if (!n) return null
   const valid = new Set(categories.map((c) => c.id))
 
-  // 1. Lo que la persona ya eligió para ese mismo nombre
-  const same = mostUsed(history, valid, (x) => x === n)
-  if (same) return same
-
-  // 2. El mismo comercio en otra sucursal: coincide la primera palabra
-  const first = n.split(' ')[0] ?? ''
-  return first.length >= 4 ? mostUsed(history, valid, (x) => x.split(' ')[0] === first) : null
+  return rememberedCategory(note, categories, history) ?? mostUsed(history, valid, (x) => x === n)
 }
 
 /** Comercios conocidos: busca la palabra clave dentro del nombre y devuelve la categoría del hogar por su nombre real */
@@ -81,15 +83,17 @@ function keywordCategory(n: string, categories: Cat[]): string | null {
   for (const group of KNOWN) {
     // Palabras cortas («bar», «luz») solo valen enteras; las largas también como comienzo («farmacia» en «farmacias»)
     if (!group.words.some((w) => padded.includes(w.length <= 4 ? ` ${w} ` : ` ${w}`))) continue
-    const cat = categories.find((c) => norm(c.name).includes(group.category))
+    const cat = categories.find((c) => merchantKey(c.name).includes(group.category))
     if (cat) return cat.id
   }
   return null
 }
 
 export function suggestCategory(note: string, categories: Cat[], history: Past[]): string | null {
-  const n = norm(note)
+  const n = merchantKey(note)
   if (!n) return null
+  const explicit = rememberedCategory(note, categories, history)
+  if (explicit) return explicit
   const learned = learnedCategory(note, categories, history)
   const keyword = keywordCategory(n, categories)
   // Lo que cayó en la general («Otros») no es una elección: si hay palabra clave, esa gana

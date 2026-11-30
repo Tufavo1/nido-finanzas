@@ -55,7 +55,15 @@ class WalletCaptureTest {
     private val notifier = RecordingNotifier()
     private var synced = 0
     private fun mem() = object : TextStore { var v: String? = null; override fun read() = v; override fun write(value: String?) { v = value } }
-    private val memoryStore = mem()
+    private var failPurchaseWrite = false
+    private val memoryStore = object : TextStore {
+        var v: String? = null
+        override fun read() = v
+        override fun write(value: String?) {
+            check(!failPurchaseWrite) { "Escritura no disponible" }
+            v = value
+        }
+    }
     private val diagStore = mem()
     private val diag = DiagnosticsLog(diagStore) { now }
     private val ledger = NoticeLedger(mem())
@@ -176,15 +184,44 @@ class WalletCaptureTest {
     }
 
     @Test
-    fun `el primero sin comercio se completa con el comercio del segundo, sin crear otro`() {
+    fun `sin comercio en el primer aviso quedan dos borradores y el segundo se revisa`() {
         assertEquals(Outcome.STORED, bankBuy(merchant = null))
         assertNull(repo.list().single().candidate.merchant)
         minutes(3.0)
-        assertEquals(Outcome.DUPLICATE, walletBuy())
-        val d = repo.list().single()
-        assertEquals("Shell Vespucio 1828 F1", d.candidate.merchant); assertEquals(Confidence.HIGH, d.candidate.confidence)
-        assertEquals(bank, d.sourcePackage); assertEquals(DraftStatus.PENDING, d.status)
-        assertEquals(2, notifier.shown.size) // se vuelve a mostrar con el comercio
+        assertEquals(Outcome.STORED, walletBuy())
+        val drafts = repo.list()
+        assertEquals(2, drafts.size)
+        assertNull(drafts.first().candidate.merchant)
+        assertEquals("Shell Vespucio 1828 F1", drafts.last().candidate.merchant)
+        assertTrue(drafts.last().possibleDuplicate)
+        assertEquals(DraftStatus.PENDING, drafts.last().status)
+    }
+
+    @Test
+    fun `comercios diferentes con el mismo monto en ambas fuentes quedan separados`() {
+        assertEquals(Outcome.STORED, bankBuy())
+        minutes(1.0)
+        assertEquals(Outcome.STORED, walletBuy(merchant = "Farmacia Demo Norte"))
+        assertEquals(2, repo.list().size)
+    }
+
+    @Test
+    fun `dos folios distintos impiden fusionar avisos del mismo comercio y monto`() {
+        assertEquals(Outcome.STORED, send(bank, null, "Compraste \$20.000 en SHELL VESPUCIO Con tu Debito Banco Falabella. Folio: DEMO-1111"))
+        minutes(1.0)
+        assertEquals(Outcome.STORED, send(wallet, "Shell Vespucio", "CLP 20,000 · Visa ••1234 · Folio: DEMO-2222"))
+        assertEquals(listOf(bank, wallet), repo.list().map { it.sourcePackage })
+    }
+
+    @Test
+    fun `si falla persistir un espejo la segunda compra se conserva para revision`() {
+        assertEquals(Outcome.STORED, bankBuy())
+        minutes(1.0)
+        failPurchaseWrite = true
+        assertEquals(Outcome.STORED, walletBuy())
+        assertEquals(2, repo.list().size)
+        assertTrue(repo.list().last().possibleDuplicate)
+        assertEquals(DraftStatus.PENDING, repo.list().last().status)
     }
 
     @Test
@@ -250,7 +287,7 @@ class WalletCaptureTest {
         minutes(0.5)
         assertEquals(Outcome.DUPLICATE, walletBuy())
         minutes(4.0)
-        assertEquals(Outcome.STORED, bankBuy(merchant = "SHELL VESPUCIO 2"))
+        assertEquals(Outcome.STORED, bankBuy())
         minutes(0.5)
         assertEquals(Outcome.DUPLICATE, walletBuy())
         assertEquals(2, repo.list().size)

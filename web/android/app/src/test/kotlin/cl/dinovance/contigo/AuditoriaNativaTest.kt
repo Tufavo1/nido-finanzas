@@ -179,20 +179,23 @@ class AuditoriaNativaTest {
         val id = repo.list().single().id
         repo.setStatus(id, DraftStatus.CONFIRMED) // la persona lo guardo
         now += 5_000
-        assertEquals(Outcome.DUPLICATE, p.process(bank, null, "Compra por \$4.800 en Cafe Demo Norte", now))
-        val d = repo.list().single()
+        assertEquals(Outcome.STORED, p.process(bank, null, "Compra por \$4.800 en Cafe Demo Norte", now))
+        val d = repo.list().single { it.id == id }
         assertEquals(DraftStatus.CONFIRMED, d.status)
         assertNull("no se cambia lo que la persona ya confirmo", d.candidate.merchant)
     }
 
     @Test
-    fun `B2 control el detalle si completa un borrador que sigue pendiente`() {
+    fun `B2 el detalle sin identidad propia de la compra queda para revision`() {
         val repo = EncryptedDraftRepository(MemoryStorage(), JvmAesCipher()) { now }
         val p = processor(repo)
         p.process(bank, null, "Compra por \$4.800", now)
         now += 5_000
-        assertEquals(Outcome.DUPLICATE, p.process(bank, null, "Compra por \$4.800 en Cafe Demo Norte", now))
-        assertEquals("Cafe Demo Norte", repo.list().single().candidate.merchant)
+        assertEquals(Outcome.STORED, p.process(bank, null, "Compra por \$4.800 en Cafe Demo Norte", now))
+        assertEquals(2, repo.list().size)
+        assertNull(repo.list().first().candidate.merchant)
+        assertEquals("Cafe Demo Norte", repo.list().last().candidate.merchant)
+        assertTrue(repo.list().last().possibleDuplicate)
     }
 
     // ---- M4: columna nueva sin migrar en el servidor

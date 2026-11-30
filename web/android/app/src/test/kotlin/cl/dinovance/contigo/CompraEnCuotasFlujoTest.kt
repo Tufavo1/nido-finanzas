@@ -139,26 +139,41 @@ class CompraEnCuotasFlujoTest {
     }
 
     @Test
-    fun `Billetera sin comercio y luego banco en cuotas - un borrador pendiente que se completa con el comercio y las cuotas`() {
+    fun `Billetera sin comercio y luego banco en cuotas quedan como dos borradores para revision`() {
         assertEquals(Outcome.STORED, send(wallet, null, "CLP 30,000 · Mastercard ••5766"))
         assertEquals(DraftStatus.PENDING, repo.list().single().status)
         seconds(20)
-        assertEquals(Outcome.DUPLICATE, send(bank, null, "Compraste \$30.000 en PRUEBA-EMU en 3 cuotas de \$10.000 Con tu CMR Mastercard"))
-        val d = repo.list().single()
-        assertEquals(wallet, d.sourcePackage); assertEquals("Prueba-Emu", d.candidate.merchant)
-        assertEquals(InstallmentPlan(InstallmentRole.PURCHASE, 3, 10_000L), d.candidate.installmentPlan)
+        assertEquals(Outcome.STORED, send(bank, null, "Compraste \$30.000 en PRUEBA-EMU en 3 cuotas de \$10.000 Con tu CMR Mastercard"))
+        val drafts = repo.list()
+        assertEquals(2, drafts.size)
+        assertEquals(wallet, drafts.first().sourcePackage)
+        val detail = drafts.last()
+        assertEquals(bank, detail.sourcePackage)
+        assertTrue(detail.possibleDuplicate)
+        assertEquals("Prueba-Emu", detail.candidate.merchant)
+        assertEquals(InstallmentPlan(InstallmentRole.PURCHASE, 3, 10_000L), detail.candidate.installmentPlan)
     }
 
     @Test
-    fun `dos compras reales en cuotas por el mismo total con su espejo de Billetera siguen siendo dos (uno a uno)`() {
-        send(bank, null, "Compraste \$30.000 en PRUEBA-EMU en 3 cuotas de \$10.000 Con tu CMR Mastercard")
-        seconds(150)
-        send(bank, null, "Compraste \$30.000 en PRUEBA-EMU en 3 cuotas de \$10.000 Con tu CMR Mastercard")
-        seconds(10)
-        assertEquals(Outcome.DUPLICATE, send(wallet, "PRUEBA-EMU", "CLP 30,000 · Mastercard ••5766"))
-        seconds(10)
-        assertEquals(Outcome.DUPLICATE, send(wallet, "PRUEBA-EMU", "CLP 30,000 · Mastercard ••5766"))
+    fun `dos compras reales en cuotas con espejos sucesivos de Billetera siguen siendo dos`() {
+        repeat(2) {
+            assertEquals(Outcome.STORED, send(bank, null, "Compraste \$30.000 en PRUEBA-EMU en 3 cuotas de \$10.000 Con tu CMR Mastercard"))
+            seconds(10)
+            assertEquals(Outcome.DUPLICATE, send(wallet, "PRUEBA-EMU", "CLP 30,000 · Mastercard ••5766"))
+            seconds(150)
+        }
         assertEquals(2, repo.list().size)
+    }
+
+    @Test
+    fun `un aviso de Billetera con dos compras compatibles no elige una para fusionar`() {
+        repeat(2) {
+            assertEquals(Outcome.STORED, send(bank, null, "Compraste \$30.000 en PRUEBA-EMU en 3 cuotas de \$10.000 Con tu CMR Mastercard"))
+            seconds(10)
+        }
+        assertEquals(Outcome.STORED, send(wallet, "PRUEBA-EMU", "CLP 30,000 · Mastercard ••5766"))
+        assertEquals(3, repo.list().size)
+        assertTrue(repo.list().last().possibleDuplicate)
     }
 
     /** Documenta el limite: si el banco solo dice la cuota (sin total) y Billetera el total, los montos no calzan y quedan DOS borradores. */
@@ -185,17 +200,16 @@ class CompraEnCuotasFlujoTest {
     }
 
     @Test
-    fun `la notificacion ofrece Guardar solo si el monto es el total, nunca para una cuota anterior ni sin total`() {
+    fun `la notificacion envia las tres variantes de cuotas a revision`() {
         send(bank, null, "Compraste \$30.000 en PRUEBA-EMU en 3 cuotas de \$10.000 Con tu CMR Mastercard"); seconds(150)
         send(bank, null, "Compraste en Tienda Demo en 12 cuotas de \$9.990 Con tu CMR Mastercard"); seconds(150)
         send(bank, null, "Cuota 2 de 6 por \$15.000 en PRUEBA-EMU Con tu CMR Mastercard")
         val by = repo.list().associateBy { it.candidate.amountClp }
-        val save = listOf(CaptureNotifier.ACTION_SAVE, CaptureNotifier.ACTION_CHANGE_CATEGORY, CaptureNotifier.ACTION_IGNORE)
         val review = listOf(CaptureNotifier.ACTION_OPEN, CaptureNotifier.ACTION_IGNORE)
-        assertEquals(save, CaptureNotifier.actionsFor(by.getValue(30_000L)))
+        assertEquals(review, CaptureNotifier.actionsFor(by.getValue(30_000L)))
         assertEquals(review, CaptureNotifier.actionsFor(by.getValue(9_990L)))
         assertEquals(review, CaptureNotifier.actionsFor(by.getValue(15_000L)))
-        assertFalse(by.getValue(15_000L).savableFromNotification); assertTrue(by.getValue(30_000L).savableFromNotification)
+        assertFalse(by.getValue(15_000L).savableFromNotification); assertFalse(by.getValue(30_000L).savableFromNotification)
     }
 
     @Test

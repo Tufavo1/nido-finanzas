@@ -1,14 +1,13 @@
 import type { Household } from '../App'
-import { myShare } from './analysis'
+import { buildCashForecast, type CashForecast } from './cashForecast'
 import { buildPlan } from './advisor'
 import { analyzeDebts } from './debtAnalysis'
 import type { Alert } from './engine'
 import { analyzeExpenses } from './expenseAnalysis'
 import type { ExpRow } from './expenseAnalysis'
 import type { HouseholdData } from './data'
-import { analyzeSalary, cardBalance, cardLimitStatus, monthIncome, salaryFlows } from './finance'
+import { cardBalance, cardLimitStatus } from './finance'
 import { money } from './format'
-import { savedInMonth } from './goals'
 import { splitOf } from './split'
 import { buildUpcoming } from './upcoming'
 import { longDate } from './ui'
@@ -27,9 +26,11 @@ export interface SmartInput {
   rows?: ExpRow[]
   /** Lo que has gastado este mes (tu costo real) */
   myCost: number
+  forecast?: CashForecast | null
+  syncPending?: boolean
 }
 
-export function smartAlerts({ hh, data, month, now, rows, myCost }: SmartInput): Alert[] {
+export function smartAlerts({ hh, data, month, now, rows, forecast, syncPending }: SmartInput): Alert[] {
   const out: Alert[] = []
   const mk = `${month.getFullYear()}-${month.getMonth() + 1}`
   const isCurrent = month.getFullYear() === now.getFullYear() && month.getMonth() === now.getMonth()
@@ -82,19 +83,13 @@ export function smartAlerts({ hh, data, month, now, rows, myCost }: SmartInput):
   }
 
   /* ---------- Cómo llega el mes: pagos que vienen + gasto diario ---------- */
-  const salary = data.salary
-  const income = monthIncome(salary, data.incomes)
-  if (data.financeReady && salary && income > 0) {
-    // Mismo cálculo que Inicio: sin compras con tarjeta, con lo realmente pagado a deudas (lo que aún vence lo suma buildUpcoming)
-    const flows = salaryFlows({ expenses: data.expenses, cardExpenses: data.cardExpenses, debts: data.debts, debtPayments: data.debtPayments, meId, split: members, month, now, trueCost: myCost })
-    const sal = analyzeSalary({ income, spent: flows.spent, commitments: flows.commitments, month, now, saved: savedInMonth(data.contributions, meId, `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}`) })
-    const fixedSoFar = (rows ?? [])
-      .filter((r) => r.spent_on.startsWith(`${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}`) && r.recurring_id)
-      .reduce((s, r) => s + myShare(r, meId, members), 0)
-    const variableDaily = Math.max(0, flows.spent - fixedSoFar) / Math.max(now.getDate(), 1)
-    const up = buildUpcoming({ now, meId, split: members, recurring: data.recurring, debts: data.debts, debtPayments: data.debtPayments, expenses: data.cardExpenses, salary, free: sal.free, variableDaily })
+  const projection = forecast === undefined ? buildCashForecast(data, meId, members, now, syncPending) : forecast
+  if (projection) {
+    const { income, variableDaily, endOfMonth: end } = projection
+    const partial = projection.reasons.length ? ` Pronóstico parcial. ${projection.reasons.join(' ')}` : ''
+    const up = buildUpcoming({ now, meId, split: members, recurring: data.recurring, debts: data.debts,
+      debtPayments: data.debtPayments, expenses: data.cardExpenses, salary: data.salary, free: null, variableDaily })
 
-    const end = up.endOfMonth
     if (end !== null && now.getDate() >= 5) {
       if (end < 0) {
         out.push({
@@ -102,7 +97,7 @@ export function smartAlerts({ hh, data, month, now, rows, myCost }: SmartInput):
           level: 'bad',
           area: 'sueldo',
           title: `A fin de mes te faltarían ${money(-end)}`,
-          detail: `Contando lo que aún vence este mes y tu gasto diario de ~${money(Math.round(variableDaily))}.`,
+          detail: `Con los pagos pendientes y un ritmo de ~${money(Math.round(variableDaily))} al día. Tras el ahorro posible faltarían ${money(projection.remainingGap)}.${partial}`,
           tab: 'money',
           action: 'Ver qué hacer',
           amount: -end,
@@ -114,7 +109,7 @@ export function smartAlerts({ hh, data, month, now, rows, myCost }: SmartInput):
           level: 'warn',
           area: 'sueldo',
           title: `A fin de mes te quedarían solo ${money(end)}`,
-          detail: 'Es menos del 5 % de lo que ganas: cualquier imprevisto te dejaría corto.',
+          detail: `Es menos del 5 % de lo que ganas.${partial}`,
           tab: 'money',
           action: 'Ver el plan',
           amount: end,
@@ -125,6 +120,7 @@ export function smartAlerts({ hh, data, month, now, rows, myCost }: SmartInput):
           now,
           endOfMonth: end,
           variableDaily,
+          forecast: projection,
           income,
           cushion: null,
           debtInsights: debts,
@@ -138,7 +134,7 @@ export function smartAlerts({ hh, data, month, now, rows, myCost }: SmartInput):
           level: 'info',
           area: 'sueldo',
           title: `Te sobrarían ~${money(end)} este mes`,
-          detail: plan?.steps[0] ? `${plan.steps[0].title}. ${plan.steps[0].why}` : 'Aprovecha de aportar a tus metas antes de gastarlo.',
+          detail: (plan?.steps[0] ? `${plan.steps[0].title}. ${plan.steps[0].why}` : 'Aprovecha de aportar a tus metas antes de gastarlo.') + partial,
           tab: 'money',
           action: 'Ver el plan',
           amount: end,

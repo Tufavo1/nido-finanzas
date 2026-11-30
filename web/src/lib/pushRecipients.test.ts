@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dinovance
 import { describe, expect, it } from 'vitest'
 // Logica pura de la funcion `notify` (Deno no esta instalado aqui: se prueba el modulo puro desde vitest).
-import { BIG_SPEND_TITLE, bigSpendBody, splitRecipients } from '../../../supabase/functions/notify/recipients'
+import { BIG_SPEND_TITLE, NOTICE_BIG_SPEND, NOTICE_CONTRIBUTION, NOTICE_EXPENSE, shouldNotifyExpense, splitRecipients } from '../../../supabase/functions/notify/recipients'
 
 const pref = (user_id: string, enabled: boolean, threshold_clp: number | string = 50_000) => ({ user_id, enabled, threshold_clp })
 
@@ -27,9 +27,33 @@ describe('splitRecipients (aviso de gasto mayor)', () => {
     expect(splitRecipients([], [pref('a', true)], 1e6)).toEqual({ major: [], normal: [] })
     expect(splitRecipients(['a', 'a'], [pref('a', true), pref('z', true)], 1e6)).toEqual({ major: ['a'], normal: [] })
   })
-  it('titulo y cuerpo completos: monto y categoria', () => {
+  it('el titulo de gasto mayor es generico', () => {
     expect(BIG_SPEND_TITLE).toBe('Tu pareja hizo un gasto mayor')
-    expect(bigSpendBody('$120.000', 'Supermercado', true)).toBe('$120.000 en Supermercado')
-    expect(bigSpendBody('$120.000', null, false)).toBe('$120.000 en una categoría (personal)')
+  })
+})
+
+describe('avisos genericos (privacidad en pantalla bloqueada)', () => {
+  const all = [NOTICE_EXPENSE, NOTICE_BIG_SPEND, NOTICE_CONTRIBUTION]
+  it('ningun titulo ni cuerpo lleva cifras, signo de pesos, nombres, categorias ni "personal"', () => {
+    for (const n of all) {
+      const t = `${n.title} ${n.body}`
+      expect(t).not.toMatch(/\d|\$/)
+      expect(t).not.toMatch(/personal|supermercado|comida|arriendo|deuda|ingreso/i)
+      expect(n.title.length).toBeGreaterThan(5)
+      expect(n.body.length).toBeGreaterThan(5)
+    }
+  })
+  it('gasto compartido avisa con texto generico; gasto grande, aporte, deuda e ingreso no filtran datos', () => {
+    expect(shouldNotifyExpense(true)).toBe(true)
+    expect(NOTICE_EXPENSE.title).toBe('Tu pareja anotó un movimiento')
+    expect(NOTICE_BIG_SPEND.title).toBe(BIG_SPEND_TITLE)
+    expect(NOTICE_CONTRIBUTION.title).toBe('Hay novedades en tus metas')
+  })
+  it('el gasto personal NO se avisa a la pareja (sin importar la preferencia de compartir)', () => {
+    expect(shouldNotifyExpense(false)).toBe(false)
+  })
+  it('gasto personal de un registro dudoso (null/undefined) tampoco se avisa', () => {
+    expect(shouldNotifyExpense(null as unknown as boolean)).toBe(false)
+    expect(shouldNotifyExpense(undefined as unknown as boolean)).toBe(false)
   })
 })

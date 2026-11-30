@@ -50,7 +50,7 @@ class GuardarDesdeNotificacionEnvioTest {
     private val repo = EncryptedDraftRepository(MemoryStorage(), JvmAesCipher()) { now }
     private val cfg = object : AutoConfig {
         override fun bankOfPackage(packageName: String) = if (packageName == cmr) "banco-falabella" else null
-        override fun autoEnabled(bank: String) = true
+        override fun autoEnabled(bank: String) = false
         override fun maxClp() = 50_000L
     }
     /** Personal (shared = false), la categoria general «Otros» y NINGUNA categoria aprendida para PRUEBA-EMU TIENDA. */
@@ -60,6 +60,8 @@ class GuardarDesdeNotificacionEnvioTest {
         ownerProvider = { owner }, requireOwner = true, auto = cfg, profile = { profile },
     )
     private val aviso = "Compraste \$30.000 en PRUEBA-EMU TIENDA en 3 cuotas de \$10.000 Con tu CMR Mastercard"
+
+    private val compraSimple = "Compraste \$30.000 en PRUEBA-EMU TIENDA Con tu CMR Mastercard"
 
     private class FakeSession(var token: String? = "tok", var refreshOk: Boolean = true) : SessionSource {
         override fun accessToken(nowSeconds: Long) = token
@@ -79,32 +81,27 @@ class GuardarDesdeNotificacionEnvioTest {
     private fun syncer(net: Net, session: SessionSource = FakeSession()) =
         ExpenseSyncer(repo, { profile }, { owner }, { "https://api.demo.test/supabase" }, session, net, status, { now })
 
-    /** El flujo real: aviso -> borrador PENDIENTE de compra en cuotas -> «Guardar» en la notificacion. */
     private fun guardadoDesdeLaNotificacion(): Draft {
-        assertEquals(Outcome.STORED, processor.process(IncomingNotice(cmr, null, aviso, now, key = "0|$cmr|1|null|1", whenMillis = now)))
+        assertEquals(Outcome.STORED, processor.process(IncomingNotice(cmr, null, compraSimple, now, key = "0|$cmr|1|null|1", whenMillis = now)))
         val pending = repo.list().single()
         assertEquals(DraftStatus.PENDING, pending.status)
-        assertEquals(InstallmentPlan(InstallmentRole.PURCHASE, 3, 10_000L), pending.candidate.installmentPlan)
         assertTrue(pending.savableFromNotification)
         assertTrue(DraftActions.saveFromNotification(repo, pending.id, owner))
         return repo.list().single().also { assertEquals(DraftStatus.CONFIRMED, it.status) }
     }
 
     @Test
-    fun `QA - compra CMR en 3 cuotas guardada desde la notificacion se envia UNA vez por el total`() {
-        val d = guardadoDesdeLaNotificacion()
+    fun `compra CMR en cuotas con total requiere elegir tarjeta dentro de Contigo`() {
+        assertEquals(Outcome.STORED, processor.process(IncomingNotice(cmr, null, aviso, now, key = "0|$cmr|1|null|1", whenMillis = now)))
+        val pending = repo.list().single()
+        assertEquals(30_000L, pending.candidate.amountClp)
+        assertEquals(InstallmentPlan(InstallmentRole.PURCHASE, 3, 10_000L), pending.candidate.installmentPlan)
+        assertFalse(pending.savableFromNotification)
+        assertFalse(DraftActions.saveFromNotification(repo, pending.id, owner))
         val net = Net()
-        assertEquals(SyncResult.ALL_SENT, syncer(net).syncOnce())
-        val row = JSONObject(net.expenses.single().second)
-        assertEquals(d.id, row.getString("id"))
-        assertEquals(30_000L, row.getLong("amount"))
-        assertEquals("Prueba-Emu Tienda (3 cuotas de \$10.000)", row.getString("note"))
-        assertEquals("tarjeta", row.getString("payment_method"))
-        assertEquals("la categoria general del perfil (comercio nuevo)", otros, row.getString("category_id"))
-        assertFalse("Personal", row.getBoolean("shared")); assertEquals(uid, row.getString("paid_by"))
-        assertEquals("2026-11-24", row.getString("spent_on"))
-        assertTrue("enviado sale de la bandeja", repo.list().isEmpty())
-        assertEquals(1, status.ok)
+        assertEquals(SyncResult.NOTHING_TO_SEND, syncer(net).syncOnce())
+        assertTrue(net.expenses.isEmpty())
+        assertEquals(DraftStatus.PENDING, repo.list().single().status)
     }
 
     @Test
@@ -189,7 +186,7 @@ class GuardarDesdeNotificacionEnvioTest {
         val d = Draft(java.util.UUID.randomUUID().toString(), c, now, now, DraftStatus.CONFIRMED, cmr, owner, ambiguousAmount = true).also { repo.add(it) }
         assertFalse(d.savableFromNotification)
         assertFalse(d.copy(status = DraftStatus.PENDING, ambiguousAmount = false).candidate.installmentTotalUnknown)
-        assertTrue("sin la duda si se puede", d.copy(ambiguousAmount = false).savableFromNotification)
+        assertFalse(d.copy(ambiguousAmount = false).savableFromNotification)
         val net = Net()
         assertEquals(SyncResult.NEEDS_PERSON, syncer(net).syncOnce()); assertTrue(net.sent.isEmpty())
     }
@@ -207,7 +204,7 @@ class GuardarDesdeNotificacionEnvioTest {
     }
 
     private fun guardadoDesdeLaNotificacion2() {
-        processor.process(IncomingNotice(cmr, null, aviso.replace("30.000", "45.000").replace("10.000", "15.000"), now, key = "0|$cmr|2|null|1", whenMillis = now))
+        processor.process(IncomingNotice(cmr, null, compraSimple.replace("30.000", "45.000"), now, key = "0|$cmr|2|null|1", whenMillis = now))
         val d = repo.list().first { it.status == DraftStatus.PENDING }
         assertTrue(DraftActions.saveFromNotification(repo, d.id, owner))
     }

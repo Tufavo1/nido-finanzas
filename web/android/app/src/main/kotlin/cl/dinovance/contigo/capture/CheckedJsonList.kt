@@ -53,6 +53,16 @@ class CheckedJsonList<E>(
         return flush()
     }
 
+    /** Reserva que solo existe si se pudo persistir. Un fallo no deja esta operación en la cola. */
+    fun commit(change: (List<E>) -> List<E>): Boolean = try {
+        store.writeChecked(encode(change(applyPending(readWithRetry()))))
+        pending.clear()
+        true
+    } catch (e: Exception) {
+        onFailure(e.javaClass.simpleName)
+        false
+    }
+
     /** Escribe la cola sobre lo leido de verdad. No escribe si la lectura falla. */
     fun flush(): Boolean {
         if (pending.isEmpty()) return true

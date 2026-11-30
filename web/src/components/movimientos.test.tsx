@@ -40,13 +40,14 @@ describe('Movimientos detectados', () => {
     expect(html).toContain('Pago de tarjeta o deuda')
     expect(html).toContain('Crear una deuda nueva')
     expect(html).toContain('Solo es un gasto')
-    expect(html.match(/>Guardar</g)).toHaveLength(1)
+    expect(html.match(/>Confirmar y guardar</g)).toHaveLength(1)
     expect(html).toContain('Ignorar')
   })
-  it('pago con coincidencia clara: la deuda queda preseleccionada y Guardar habilitado', () => {
+  it('pago con coincidencia clara: la deuda queda preseleccionada y confirmación pendiente', () => {
     const html = render([mk({ account: 'CMR Mastercard Premium ·5766' })], { debts: [{ id: 'd1', name: 'CMR Premium' }, { id: 'd2', name: 'Auto' }] })
     expect(html).toMatch(/aria-checked="true"[^>]*>(<span[^>]*><\/span>)CMR Premium/)
-    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Guardar</)
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Confirmar y guardar</)
+    expect(html).toContain('Marca la confirmación para guardar.')
   })
   it('pago sin coincidencia clara: ninguna deuda marcada y Guardar apagado con la razón a la vista', () => {
     const html = render([mk({ account: 'Banco Raro' })], { debts: [{ id: 'd1', name: 'Auto' }, { id: 'd2', name: 'Casa' }] })
@@ -54,7 +55,7 @@ describe('Movimientos detectados', () => {
     expect(html).toContain('Auto')
     expect(html).toContain('Casa')
     expect(html).toContain('Elige una deuda para guardar.')
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Guardar</)
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Confirmar y guardar</)
     expect(html).toContain('aria-describedby="hint-x1"')
   })
   it('pago sin deudas: abre en «Crear una deuda nueva» con el nombre prellenado de la cuenta', () => {
@@ -71,7 +72,7 @@ describe('Movimientos detectados', () => {
     expect(html).toContain('¿Es un gasto o el pago de una deuda?')
     expect(html).toMatch(/aria-checked="true"[^>]*>(<span[^>]*><\/span>)Es un gasto/)
     expect(html).toContain('Pago de una deuda')
-    expect(html).toContain('Elige una categoría para guardar.')
+    expect(html).toContain('Elige una categoría y el alcance del gasto.')
     expect(html).not.toContain('Crear una deuda nueva')
   })
   it('lo que queda del mes se muestra solo con dato y nunca inventado', () => {
@@ -104,11 +105,10 @@ describe('UX: una acción principal por tarjeta, resto secundario', () => {
       expect(primaries(btns)).toHaveLength(1)
     }
   })
-  it('las opciones extra del gasto quedan en «Más opciones», cerrado por defecto', () => {
+  it('abre el formulario de revisión incluso con categoría sugerida', () => {
     const html = render([mk({ kind: 'EXPENSE', merchant: 'Almacen' })])
-    expect(html).toContain('<details class="more">')
-    expect(html).not.toMatch(/<details[^>]*\sopen/)
-    expect(html).toContain('Más opciones')
+    expect(html).toContain('Revisar y guardar')
+    expect(html).not.toContain('>Guardar<')
   })
   it('con más de un tipo hay encabezados por grupo; con uno solo no', () => {
     expect(render([mk({ kind: 'INCOME' }), mk({ id: 'z' })])).toMatch(/Ingresos[\s\S]*Pagos de tarjeta/)

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Dinovance
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import type { CandidateConfidence, CandidateKind, ParsedCandidate } from './candidates'
+import { merchantKey } from './categorize'
 import { unsentDrafts } from './draftFlags'
 import type { InstallmentFields, InstallmentRole } from './installments'
 import type { SecureBackend } from './secureSession'
@@ -543,21 +544,13 @@ export function parseAutoSaved(raw: unknown): AutoSavedItem[] {
   return out
 }
 
-const normKey = (s: string) =>
-  s
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim()
-
 /**
- * Categorías aprendidas por comercio para el plugin: clave exacta (nombre normalizado) y «w:primera palabra» (≥ 4
- * letras), con la categoría MÁS USADA; en empate gana la del gasto más reciente (la lista viene de más nuevo a más viejo).
+ * Categorías aprendidas por comercio para el plugin: clave exacta (nombre normalizado), con la categoría MÁS USADA; en empate gana la del gasto más reciente (la lista viene de más nuevo a más viejo).
  * Es la misma regla de `learnedCategory`, calculada de antemano. Tope de 1000 claves.
  */
-export function buildAutoCategories(history: { note: string | null; category_id: string }[], validCategoryIds: ReadonlySet<string>): { key: string; categoryId: string }[] {
+export function buildAutoCategories(history: { note: string | null; category_id: string; remembered?: boolean }[], validCategoryIds: ReadonlySet<string>): { key: string; categoryId: string }[] {
   const counts = new Map<string, Map<string, number>>()
+  const explicit = new Map<string, string>()
   const bump = (key: string, cat: string) => {
     const m = counts.get(key) ?? new Map<string, number>()
     m.set(cat, (m.get(cat) ?? 0) + 1)
@@ -565,14 +558,14 @@ export function buildAutoCategories(history: { note: string | null; category_id:
   }
   for (const h of history) {
     if (!h.note || !validCategoryIds.has(h.category_id)) continue
-    const k = normKey(h.note)
+    const k = merchantKey(h.note)
     if (!k || k.length > 70) continue
-    bump(k, h.category_id)
-    const first = k.split(' ')[0] ?? ''
-    if (first.length >= 4) bump(`w:${first}`, h.category_id)
+    if (h.remembered) explicit.set(k, h.category_id)
+    else bump(k, h.category_id)
   }
-  const out: { key: string; categoryId: string }[] = []
+  const out = Array.from(explicit, ([key, categoryId]) => ({ key, categoryId }))
   for (const [key, m] of counts) {
+    if (explicit.has(key)) continue
     let best: string | null = null
     for (const [cat, n] of m) if (best === null || n > (m.get(best) ?? 0)) best = cat
     if (best) out.push({ key, categoryId: best })

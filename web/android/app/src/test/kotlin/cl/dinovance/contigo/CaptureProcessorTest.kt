@@ -48,12 +48,16 @@ class CaptureProcessorTest {
     }
 
     @Test
-    fun `el mismo aviso dos veces en menos de 2 minutos no crea un segundo borrador (CA-04-1)`() {
+    fun `sin clave el mismo texto y postTime conserva un solo borrador (CA-04-1)`() {
         val p = processor()
         assertEquals(Outcome.STORED, p.process(bank, null, purchase, now))
+        val posted = now
         now += 30_000
-        assertEquals(Outcome.DUPLICATE, p.process(bank, null, purchase, now))
+        assertEquals(Outcome.DUPLICATE, p.process(bank, null, purchase, posted))
         assertEquals(1, repo.list().size)
+        assertEquals(Outcome.STORED, p.process(bank, null, purchase, now))
+        assertTrue(repo.list().last().possibleDuplicate)
+        assertEquals(2, repo.list().size)
     }
 
     @Test
@@ -62,6 +66,14 @@ class CaptureProcessorTest {
         p.process(bank, null, purchase, now)
         now += CaptureProcessor.DEDUPE_WINDOW_MILLIS + 1
         assertEquals(Outcome.STORED, p.process(bank, null, purchase, now))
+    }
+
+    @Test
+    fun `sin clave el mismo postTime con otro contenido conserva ambos avisos`() {
+        val p = processor()
+        assertEquals(Outcome.STORED, p.process(bank, null, purchase, now))
+        assertEquals(Outcome.STORED, p.process(bank, null, "$purchase Revisa el detalle en tu app.", now))
+        assertEquals(2, repo.list().size)
     }
 
     @Test

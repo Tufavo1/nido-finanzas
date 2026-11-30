@@ -122,7 +122,7 @@ describe('registro automático: contratos', () => {
     expect(parseAutoSaved({ items: [ok, { ...ok, id: '' }, { ...ok, amount: 0 }, { ...ok, synced: 'si' }, null, 3] })).toEqual([{ ...ok, status: 'pending', kind: 'expense' }])
     expect(parseAutoSaved(undefined)).toEqual([])
   })
-  it('buildAutoCategories usa la más usada y la clave de primera palabra, sin tildes', () => {
+  it('buildAutoCategories usa la más usada para el nombre completo, sin tildes', () => {
     const valid = new Set(['c1', 'c2'])
     const out = buildAutoCategories(
       [
@@ -135,7 +135,7 @@ describe('registro automático: contratos', () => {
       valid,
     )
     expect(out).toContainEqual({ key: 'cafe demo norte', categoryId: 'c2' })
-    expect(out).toContainEqual({ key: 'w:cafe', categoryId: 'c2' })
+    expect(out.some((entry) => entry.key.startsWith('w:'))).toBe(false)
     expect(out.some((e) => e.key === 'algo')).toBe(false)
   })
 })

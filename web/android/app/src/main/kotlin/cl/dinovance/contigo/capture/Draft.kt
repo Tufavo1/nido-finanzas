@@ -34,16 +34,11 @@ data class Draft(
     val ambiguousAmount: Boolean = false,
     /** Aviso viejo reentregado (la fecha de su texto es de otro dia): la persona decide; nunca se guarda solo. */
     val staleDate: Boolean = false,
+    val noticeIdentity: String? = null,
 ) {
-    /**
-     * «Guardar» desde la notificacion (sin abrir la app) envia el gasto tal cual. Solo un GASTO (ingresos, pagos de deuda y
-     * transferencias se deciden en la app), y nunca el cobro de una cuota de una compra anterior (no es gasto nuevo) ni una compra en
-     * cuotas sin total (el monto es UNA cuota) o con monto dudoso. El envio en segundo plano usa la misma regla como barrera.
-     */
+    /** El aviso puede confirmar un gasto simple. Las cuotas requieren elegir tarjeta en la app. */
     val savableFromNotification: Boolean
-        get() = candidate.kind == Kind.EXPENSE && candidate.installmentPlan?.role != InstallmentRole.PRIOR_CHARGE && !candidate.installmentTotalUnknown &&
-            // Compra en cuotas con varios montos en el aviso: no se sabe si el monto es el total (contrato del front: NO_TOTAL)
-            !(candidate.installmentPlan?.role == InstallmentRole.PURCHASE && ambiguousAmount)
+        get() = candidate.kind == Kind.EXPENSE && candidate.installmentPlan == null && !ambiguousAmount && !possibleDuplicate
 
 
     fun toJson(): JSONObject = JSONObject()
@@ -67,6 +62,7 @@ data class Draft(
         .put("syncRejected", syncRejected)
         .put("ambiguousAmount", ambiguousAmount)
         .put("staleDate", staleDate)
+        .put("noticeIdentity", noticeIdentity ?: JSONObject.NULL)
         // Compra en cuotas (aditivo, decision del dueno 2026-11-24). PURCHASE: amountClp es el TOTAL; PRIOR_CHARGE: cobro de una cuota
         // de una compra anterior. installmentValueClp null = el aviso no dijo el valor de la cuota. Contrato en docs/mobile/backend-android.md.
         .put("installmentRole", candidate.installmentPlan?.role?.name ?: JSONObject.NULL)
@@ -110,6 +106,7 @@ data class Draft(
                 // Opcional: un borrador guardado antes no lo trae y se comporta como siempre
                 ambiguousAmount = o.optBoolean("ambiguousAmount", false),
                 staleDate = o.optBoolean("staleDate", false),
+                noticeIdentity = if (o.isNull("noticeIdentity")) null else o.optString("noticeIdentity").ifBlank { null },
             )
         }
     }

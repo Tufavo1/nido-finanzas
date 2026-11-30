@@ -105,42 +105,63 @@ class RecorridoEmuTest {
     }
 
     @Test
-    fun `a menos de 45 s el mismo texto se toma como el mismo aviso aunque cambie clave o when - entre 45 s y 2 min se guarda marcado`() {
+    fun `distinta clave o when conserva avisos iguales y los marca para revision durante dos minutos`() {
         val p = proc()
         assertEquals(Outcome.STORED, p.process(notice("tag1", 1_000)))
         seconds(10)
-        assertEquals(Outcome.DUPLICATE, p.process(notice("tag1", 2_000)))
-        seconds(50) // 60 s desde el primero
-        assertEquals(Outcome.STORED, p.process(notice("tag2", 3_000)))
-        // El recorrido: tres avisos iguales (dos con la misma clave y uno con otra) dieron DOS gastos
-        assertEquals(2, repo.list().size)
-        assertTrue(repo.list().single { it.id == "d2" }.possibleDuplicate)
+        assertEquals(Outcome.STORED, p.process(notice("tag1", 2_000)))
+        seconds(10)
+        assertEquals(Outcome.STORED, p.process(notice("tag2", 2_000)))
+        seconds(60)
+        assertEquals(Outcome.STORED, p.process(notice("tag3", 3_000)))
+        assertEquals(listOf(false, true, true, true), repo.list().map { it.possibleDuplicate })
     }
 
     @Test
-    fun `un aviso que se tomo por repetido sigue siendo repetido cuando el sistema lo reenvia con la misma clave y el mismo when`() {
+    fun `una segunda compra parecida queda y su reenvio exacto se deduplica incluso tras reiniciar`() {
         val p = proc()
         assertEquals(Outcome.STORED, p.process(notice("tag1", 1_000)))
         seconds(10)
-        assertEquals(Outcome.DUPLICATE, p.process(notice("tag1", 2_000))) // ventana de 45 s
+        assertEquals(Outcome.STORED, p.process(notice("tag1", 2_000)))
         seconds(5 * 60)
-        // Reenvio del MISMO aviso (misma clave, mismo when): antes creaba un segundo gasto
         assertEquals(Outcome.DUPLICATE, p.process(notice("tag1", 2_000, posted = now)))
-        assertEquals(Outcome.DUPLICATE, proc().process(notice("tag1", 2_000, posted = now))) // tambien tras reiniciar
-        assertEquals(1, repo.list().size)
+        assertEquals(Outcome.DUPLICATE, proc().process(notice("tag1", 2_000, posted = now)))
+        assertEquals(2, repo.list().size)
     }
 
     @Test
-    fun `el detalle que completo un borrador sin comercio tampoco crea otro gasto si el sistema lo reenvia`() {
+    fun `un detalle sin la misma identidad conserva ambos borradores y su reenvio exacto se deduplica`() {
         val p = proc()
         assertEquals(Outcome.STORED, p.process(IncomingNotice(bank, null, "Compra aprobada por \$4.800", now, null, 0)))
         seconds(10)
         val detail = IncomingNotice(bank, null, text, now, "tag9", 9_000)
-        assertEquals(Outcome.DUPLICATE, p.process(detail))
-        assertEquals("PRUEBA-EMU Cafe Normal", repo.list().single().candidate.merchant)
+        assertEquals(Outcome.STORED, p.process(detail))
+        val drafts = repo.list()
+        assertEquals(2, drafts.size)
+        assertEquals(null, drafts.first().candidate.merchant)
+        assertEquals("PRUEBA-EMU Cafe Normal", drafts.last().candidate.merchant)
+        assertTrue(drafts.last().possibleDuplicate)
         seconds(5 * 60)
         assertEquals(Outcome.DUPLICATE, p.process(detail.copy(postedAtMillis = now)))
-        assertEquals(1, repo.list().size)
+        assertEquals(2, repo.list().size)
+    }
+
+    @Test
+    fun `distintas tarjetas o cuotas conservan las compras aunque coincidan comercio y monto`() {
+        val p = proc()
+        val card = "Compraste \$30.000 en PRUEBA-EMU Con tu CMR Mastercard Terminada en 5766"
+        val first = notice("card", 1_000).copy(text = card)
+        assertEquals(Outcome.STORED, p.process(first))
+        seconds(10)
+        assertEquals(Outcome.STORED, p.process(notice("other-card", 2_000).copy(text = card.replace("5766", "1234"))))
+        seconds(10)
+        val installments = "Compraste \$30.000 en PRUEBA-EMU en 3 cuotas de \$10.000 Con tu CMR Mastercard Terminada en 5766"
+        assertEquals(Outcome.STORED, p.process(notice("installments", 3_000).copy(text = installments)))
+        val drafts = repo.list()
+        assertEquals(3, drafts.size)
+        assertTrue(drafts[0].candidate.account.orEmpty().endsWith("5766"))
+        assertTrue(drafts[1].candidate.account.orEmpty().endsWith("1234"))
+        assertEquals(3, drafts[2].candidate.installmentPlan?.count)
     }
 
     // ---- (3) «Tienes 1 gasto por enviar» dentro de la app: solo lo que la persona guardo con «Guardar»

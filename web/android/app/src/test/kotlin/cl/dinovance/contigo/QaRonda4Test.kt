@@ -98,11 +98,12 @@ class QaRonda4Test {
 
     // ---- repeticion
     @Test
-    fun `r4-2 el mismo ingreso repetido a los 10 s es duplicado y no hay dos borradores`() {
+    fun `r4-2 un ingreso igual con otro postTime queda marcado para revision`() {
         val p = processor()
         assertEquals(Outcome.STORED, p.process(bank, null, ingreso, now)); now += 10_000
-        assertEquals(Outcome.DUPLICATE, p.process(bank, null, ingreso, now))
-        assertEquals(1, repo.list().size)
+        assertEquals(Outcome.STORED, p.process(bank, null, ingreso, now))
+        assertEquals(2, repo.list().size)
+        assertTrue(repo.list().last().possibleDuplicate)
     }
 
     @Test

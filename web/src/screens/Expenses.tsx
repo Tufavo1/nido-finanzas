@@ -1,6 +1,6 @@
 import EmptyState from '../components/EmptyState'
 import ScreenHelp from '../components/ScreenHelp'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Household } from '../App'
 import type { Expense, HouseholdData } from '../lib/data'
 import ScopeBar from '../components/ScopeBar'
@@ -11,6 +11,7 @@ import Avatar from '../components/Avatar'
 import Icon from '../components/Icon'
 import SectionHead from '../components/SectionHead'
 import { money, todayISO } from '../lib/format'
+import { markDirty } from '../lib/dirtyForms'
 import { useToastError } from '../lib/useToastError'
 import { supabase } from '../lib/supabase'
 import { computeMetrics } from '../lib/metrics'
@@ -255,9 +256,25 @@ export default function Expenses({
 
   const [selExp, setSelExp] = useState<string | null>(null)
   const selExpRow = selExp ? list.find((e) => e.id === selExp) : undefined
+  const [leaveEdit, setLeaveEdit] = useState<'detail' | 'close' | null>(null)
+  const editingDirty = !!selExpRow && editExp === selExpRow.id && (
+    String(selExpRow.fullAmount ?? selExpRow.amount) !== eAmount ||
+    (selExpRow.note ?? '') !== eNote || selExpRow.category_id !== eCat ||
+    selExpRow.shared !== eShared || selExpRow.paid_by !== ePaidBy || selExpRow.spent_on !== eDate
+  )
+  useEffect(() => editingDirty || (editExp !== null && busy) ? markDirty('edit-expense') : undefined, [editingDirty, editExp, busy])
+
+  function requestEditExit(where: 'detail' | 'close') {
+    if (busy && editExp !== null) return
+    if (leaveEdit) { setLeaveEdit(null); return }
+    if (editingDirty) { setLeaveEdit(where); return }
+    if (where === 'close') closeExp()
+    else setEditExp(null)
+  }
   function closeExp() {
     setSelExp(null)
     setEditExp(null)
+    setLeaveEdit(null)
     setConfirmId(null)
     setToDebt(false)
     setError(null)
@@ -720,16 +737,26 @@ export default function Expenses({
       )}
 
       {selExpRow && (
-        <Modal label={`Detalle de ${selExpRow.note || 'gasto'}`} onClose={closeExp}>
+        <Modal label={`Detalle de ${selExpRow.note || 'gasto'}`} onClose={() => requestEditExit('close')}>
           <div className="card cat-sheet">
             <div className="stack cat-detail">
             <div className="row between">
               <span className={selExpRow.shared ? 'tag' : 'tag alt'}>{selExpRow.shared ? 'Compartido' : 'Personal'}</span>
-              <button type="button" className="btn ghost small" onClick={closeExp}>
+              <button type="button" className="btn ghost small" onClick={() => requestEditExit('close')}>
                 Cerrar
               </button>
             </div>
-            {editExp === selExpRow.id ? (
+            {leaveEdit ? (
+              <div className="stack">
+                <h2>¿Salir sin guardar los cambios?</h2>
+                <p>El gasto conservará sus datos anteriores.</p>
+                <button type="button" className="btn" onClick={() => setLeaveEdit(null)}>Seguir editando</button>
+                <button type="button" className="btn ghost" onClick={() => {
+                  if (leaveEdit === 'close') closeExp()
+                  else { setLeaveEdit(null); setEditExp(null) }
+                }}>Salir sin guardar</button>
+              </div>
+            ) : editExp === selExpRow.id ? (
               <>
                 <strong className="cat-title">Editar información</strong>
                 <div className="stack tight">
@@ -793,7 +820,7 @@ export default function Expenses({
                     <button type="button" className="btn small" disabled={busy} onClick={() => void saveEdit(selExpRow.id)}>
                       {busy ? <Spin label="Guardando…" /> : 'Guardar'}
                     </button>
-                    <button type="button" className="btn ghost small" onClick={() => setEditExp(null)}>
+                    <button type="button" className="btn ghost small" onClick={() => requestEditExit('detail')}>
                       Cancelar
                     </button>
                   </div>

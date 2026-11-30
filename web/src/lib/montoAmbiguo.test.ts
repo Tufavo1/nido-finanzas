@@ -43,8 +43,8 @@ describe('monto ambiguo: nunca se guarda solo con la app abierta', () => {
   it('un posible duplicado tampoco se guarda solo: la persona decide', () => {
     expect(plan({ ...fromPlugin, ambiguousAmount: false, possibleDuplicate: true }).auto).toEqual([])
   })
-  it('lo que la persona ya confirmó en la notificación se guarda aunque el monto fuera dudoso (ella lo vio)', () => {
-    expect(plan({ ...fromPlugin, status: 'CONFIRMED' }).auto.map((d) => d.id)).toEqual(['d-cafe'])
+  it('un confirmado antiguo con monto dudoso vuelve a revisión', () => {
+    expect(plan({ ...fromPlugin, status: 'CONFIRMED' }).ask.map((d) => d.id)).toEqual(['d-cafe'])
   })
 })
 

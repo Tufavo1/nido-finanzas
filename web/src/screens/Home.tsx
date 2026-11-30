@@ -1,3 +1,5 @@
+import CashForecastCard from '../components/CashForecastCard'
+import type { CashForecast } from '../lib/cashForecast'
 import ScreenHelp from '../components/ScreenHelp'
 import { useEffect, useMemo, useState } from 'react'
 import type { Household } from '../App'
@@ -29,6 +31,7 @@ import { moreCount } from '../lib/plural'
 import { latestHint, otherName, totalOwnerText } from '../lib/scopeText'
 
 interface Props {
+  forecast?: CashForecast | null
   hh: Household
   data: HouseholdData
   month: Date
@@ -59,7 +62,7 @@ function Line({ label, value, strong }: { label: string; value: string; strong?:
   )
 }
 
-export default function Home({ hh, data, month, isCurrent, onMonth, onGo, onSettings, onCategory, onProfile, onToast, scope, onScope, detected = 0, onInbox }: Props) {
+export default function Home({ hh, data, month, forecast, isCurrent, onMonth, onGo, onSettings, onCategory, onProfile, onToast, scope, onScope, detected = 0, onInbox }: Props) {
   const [day, setDay] = useState<number | null>(null)
   const [graphs, setGraphs] = useState(false)
   const [settle, setSettle] = useState(false)
@@ -324,11 +327,12 @@ export default function Home({ hh, data, month, isCurrent, onMonth, onGo, onSett
       )}
 
       {/* 2. Tu sueldo: solo para ti */}
+      {forecast && (view === 'all' || view === hh.me.user_id) && <CashForecastCard forecast={forecast} />}
       {salaryCheck && (
         <button type="button" className={salaryCheck.level === 'ok' ? 'fixed-card' : 'fixed-card soon'} onClick={() => onGo('money', 'salary')}>
           <span className="fixed-top">
             <span className="grow fixed-name">
-              <strong className="wrap">{salaryCheck.headline}</strong>
+              <strong className="wrap">{forecast ? 'Tu sueldo del mes' : salaryCheck.headline}</strong>
               <span className="muted small-text">{leftShown?.label}</span>
             </span>
             <span className={salaryCheck.realFree < 0 ? 'over num strong' : 'num strong'}>{money(leftShown?.amount ?? 0)}</span>

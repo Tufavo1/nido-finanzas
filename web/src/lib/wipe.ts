@@ -2,7 +2,7 @@
 import { PushNotifications } from '@capacitor/push-notifications'
 import { toAppError } from './appError'
 import { ContigoNative, isNativeApp } from './nativeBridge'
-import { emitNow, invalidateOwner } from './nativeSerial'
+import { enqueueNative, invalidateOwner } from './nativeSerial'
 
 /**
  * Al cerrar sesión se borra de este dispositivo lo que dejó la persona: avisos ya mostrados (con montos),
@@ -34,10 +34,10 @@ const logWipeFailure = (e: unknown): void => console.error('[contigo] no se pudo
  */
 export function wipeSessionData(): void {
   wipeLocal()
-  if (!isNativeApp()) return
   invalidateOwner()
+  if (!isNativeApp()) return
   void PushNotifications.unregister().catch(logWipeFailure)
-  void emitNow(ContigoNative.wipe()).catch(logWipeFailure)
+  void enqueueNative(() => ContigoNative.wipe()).catch(logWipeFailure)
 }
 
 /** Clave donde se guardan las preferencias de captura (ver useCaptureConfig) */
@@ -50,9 +50,9 @@ export const CAPTURE_CONFIG_KEY = 'capture-config'
  */
 export function wipeForAccountSwitch(): void {
   wipeLocal()
-  if (!isNativeApp()) return
   invalidateOwner()
+  if (!isNativeApp()) return
   void PushNotifications.unregister().catch(logWipeFailure)
-  void emitNow(ContigoNative.wipeForAccountSwitch({ ownerKey: null })).catch(logWipeFailure)
-  void emitNow(ContigoNative.secureRemove({ key: CAPTURE_CONFIG_KEY })).catch(logWipeFailure)
+  void enqueueNative(() => ContigoNative.wipeForAccountSwitch({ ownerKey: null })).catch(logWipeFailure)
+  void enqueueNative(() => ContigoNative.secureRemove({ key: CAPTURE_CONFIG_KEY })).catch(logWipeFailure)
 }

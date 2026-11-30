@@ -12,7 +12,7 @@ import { useAccount } from '../lib/account'
 const throttle = createThrottle(5, 30000, 'contigo-lock-throttle')
 
 /** Pantalla que tapa la app mientras está bloqueada. Para entrar hay que escribir la contraseña de la cuenta. */
-export default function LockScreen({ onUnlock }: { onUnlock: () => void }) {
+export default function LockScreen({ onUnlock, onSignOut }: { onUnlock: () => void; onSignOut?: (signOut: () => Promise<void>) => void }) {
   const [pw, setPw] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -73,7 +73,7 @@ export default function LockScreen({ onUnlock }: { onUnlock: () => void }) {
             {busy ? <Spin label="Verificando…" /> : 'Desbloquear'}
           </button>
         )}
-        <button type="button" className="link-btn" onClick={() => void signOutClean()}>
+        <button type="button" className="link-btn" onClick={() => { if (onSignOut) onSignOut(signOutClean); else void signOutClean() }}>
           Cerrar sesión
         </button>
       </form>

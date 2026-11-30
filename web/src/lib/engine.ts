@@ -1,3 +1,4 @@
+import type { CashForecast } from './cashForecast'
 import { plural } from './plural'
 import type { Household } from '../App'
 import type { HouseholdData } from './data'
@@ -100,7 +101,7 @@ export function salaryAnalysisFor(hh: Household, data: HouseholdData, month: Dat
   })
 }
 
-export function buildAlerts(hh: Household, data: HouseholdData, month: Date, now: Date = new Date(), ctx: { rows?: ExpRow[] } = {}): Alert[] {
+export function buildAlerts(hh: Household, data: HouseholdData, month: Date, now: Date = new Date(), ctx: { rows?: ExpRow[]; forecast?: CashForecast | null; syncPending?: boolean } = {}): Alert[] {
   const out: Alert[] = []
   const add = (a: Alert) => out.push(a)
   const mk = `${month.getFullYear()}-${month.getMonth() + 1}`
@@ -419,7 +420,7 @@ export function buildAlerts(hh: Household, data: HouseholdData, month: Date, now
 
   /* ---------- Avisos que cruzan varias fuentes ---------- */
   const mineNow = m.people.find((p) => p.userId === hh.me.user_id)
-  const extra = smartAlerts({ hh, data, month, now, rows: ctx.rows, myCost: mineNow?.trueCost ?? 0 })
+  const extra = smartAlerts({ hh, data, month, now, rows: ctx.rows, forecast: ctx.forecast, syncPending: ctx.syncPending, myCost: mineNow?.trueCost ?? 0 })
   // Si ya sabemos cuánto faltaría a fin de mes (con lo que aún vence), esos dos avisos genéricos sobran
   const precise = extra.some((x) => x.id.startsWith('cash-short:'))
   const merged = [...out, ...extra].filter((x) => !(precise && x.id.startsWith('salary:') && /Estás sobre|Vas a pasarte/.test(x.title)))

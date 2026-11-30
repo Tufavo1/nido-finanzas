@@ -204,7 +204,7 @@ class AutoSaveTest {
         assertEquals("cafe demo norte 2", MerchantKey.of("  Café-Demo  Norte #2 "))
         assertEquals(cat, profile!!.categoryFor("Cafe Demo Norte"))
         val byWord = AutoProfile(owner, uid, hid, uid, true, mapOf("w:cafe" to cat))
-        assertEquals(cat, byWord.categoryFor("Cafe Otra Sucursal"))
+        assertNull(byWord.categoryFor("Cafe Otra Sucursal"))
         assertNull(byWord.categoryFor("Caf"))
     }
 
