@@ -1,7 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import webpush from 'npm:web-push@3.6.7'
 import { fetchAccessToken, loadFcmAccount, sendFcm } from './fcm.ts'
-import { BIG_SPEND_TITLE, bigSpendBody, splitRecipients, type BigSpendPref } from './recipients.ts'
+import { NOTICE_BIG_SPEND, NOTICE_CONTRIBUTION, NOTICE_EXPENSE, shouldNotifyExpense, splitRecipients, type BigSpendPref } from './recipients.ts'
 
 const ALLOWED = [
   'https://contigo.dinovance.cl',
@@ -19,9 +19,6 @@ function pickKey(legacy: string, multi: string): string {
   }
   throw new Error(`Falta ${legacy}`)
 }
-
-const money = (n: number) =>
-  new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP', maximumFractionDigits: 0 }).format(n)
 
 const FIVE_MIN = 5 * 60 * 1000
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -150,7 +147,6 @@ Deno.serve(async (req) => {
     let recipients: string[] = []
     // Solo para gastos: permite el aviso «gasto mayor» a quien lo activo (preferencia por persona)
     let bigAmount: number | null = null
-    let bigBody = ''
 
     if (kind === 'test') {
       title = 'Aviso de prueba'
@@ -170,7 +166,7 @@ Deno.serve(async (req) => {
       if (kind === 'expense') {
         const { data: e } = await me
           .from('expenses')
-          .select('amount, shared, category_id, created_by, created_at, notified_at')
+          .select('amount, shared, created_by, created_at, notified_at')
           .eq('id', id)
           .maybeSingle()
         if (!e || e.created_by !== uid || Date.now() - Date.parse(e.created_at) > FIVE_MIN) {
@@ -178,27 +174,24 @@ Deno.serve(async (req) => {
         }
         // Cada gasto avisa una sola vez
         if (e.notified_at) return reply(200, { sent: 0 })
-        const { data: c } = await me.from('categories').select('name').eq('id', e.category_id).maybeSingle()
-        // Un gasto personal escondido a la pareja tampoco se le avisa por el celular
-        if (!e.shared && meRow.share_personal === false) return reply(200, { sent: 0 })
-        title = `${meRow.display_name} registró un gasto`
-        body = `${money(e.amount)} en ${c?.name ?? 'una categoría'}${e.shared ? '' : ' (personal)'}`
+        // Lo personal NO se avisa a la pareja; el aviso del compartido es generico (sin nombre, monto ni categoria)
+        if (!shouldNotifyExpense(e.shared)) return reply(200, { sent: 0 })
+        title = NOTICE_EXPENSE.title
+        body = NOTICE_EXPENSE.body
         bigAmount = Number(e.amount)
-        bigBody = bigSpendBody(money(e.amount), c?.name, e.shared)
       } else {
         const { data: k } = await me
           .from('contributions')
-          .select('amount, user_id, goal_id, created_at, notified_at')
+          .select('user_id, created_at, notified_at')
           .eq('id', id)
           .maybeSingle()
         if (!k || k.user_id !== uid || Date.now() - Date.parse(k.created_at) > FIVE_MIN) {
           return reply(403, { error: 'aporte no válido' })
         }
         if (k.notified_at) return reply(200, { sent: 0 })
-        const { data: g } = await me.from('goals').select('name').eq('id', k.goal_id).maybeSingle()
         if (meRow.share_savings === false) return reply(200, { sent: 0 })
-        title = `${meRow.display_name} aportó a una meta`
-        body = `${money(k.amount)} a ${g?.name ?? 'una meta'}`
+        title = NOTICE_CONTRIBUTION.title
+        body = NOTICE_CONTRIBUTION.body
       }
     }
 
@@ -229,7 +222,7 @@ Deno.serve(async (req) => {
       if (!prefsErr) {
         const { major, normal } = splitRecipients(recipients, (prefs ?? []) as BigSpendPref[], bigAmount)
         groups = [
-          { ids: major, title: BIG_SPEND_TITLE, body: bigBody },
+          { ids: major, title: NOTICE_BIG_SPEND.title, body: NOTICE_BIG_SPEND.body },
           { ids: normal, title, body },
         ].filter((g) => g.ids.length > 0)
       }

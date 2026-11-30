@@ -54,7 +54,7 @@ class CapturaRonda5Test {
     fun `el sistema reenvia el mismo aviso (misma clave, mismo texto, mismo when) tarde, no se duplica, tampoco tras reiniciar`() {
         val t = "Compraste \$4.990 en Cafe Demo"
         assertEquals(Outcome.STORED, proc().process(notice(t)))
-        now += 10 * 60_000 // diez minutos despues, mucho mas que la ventana de 45 s
+        now += 10 * 60_000
         assertEquals(Outcome.DUPLICATE, proc().process(notice(t, posted = now))) // proceso nuevo = memoria perdida
         assertEquals(1, repo.list().size)
     }
@@ -71,12 +71,12 @@ class CapturaRonda5Test {
     }
 
     @Test
-    fun `mismo when actualizado con otro texto pero mismo monto se trata como el mismo aviso`() {
+    fun `un texto diferente que no completa datos se conserva aunque coincida la ranura`() {
         val p = proc()
         p.process(notice("Compraste \$4.990 en Cafe Demo"))
         now += 5 * 60_000
-        assertEquals(Outcome.DUPLICATE, p.process(notice("Compraste \$4.990 en Cafe Demo. Revisa mas detalles en tu app", posted = now)))
-        assertEquals(1, repo.list().size)
+        assertEquals(Outcome.STORED, p.process(notice("Compraste \$4.990 en Cafe Demo. Revisa mas detalles en tu app", posted = now)))
+        assertEquals(2, repo.list().size)
     }
 
     @Test

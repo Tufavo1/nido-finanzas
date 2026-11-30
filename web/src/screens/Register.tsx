@@ -15,12 +15,12 @@ import { debtView } from '../lib/finance'
 import { supabase } from '../lib/supabase'
 import { notifyPartner } from '../lib/push'
 import { newId, saveOnce } from '../lib/idempotency'
-import { runOptimistic } from '../lib/optimistic'
 import { markDirty } from '../lib/dirtyForms'
-import { deleteExpense, insertExpenseRow } from '../lib/saveExpense'
-import { expenseRow } from '../lib/inbox'
-import type { OfflineQueue } from '../lib/offlineQueue'
-import { enqueueWithNotice } from '../lib/queueNotice'
+import { deleteExpense } from '../lib/saveExpense'
+import { sameExpenseDraft } from '../lib/offlineQueue'
+import type { ExpenseDraft } from '../lib/candidates'
+import type { ExpenseQueue } from '../lib/useExpenseQueue'
+import { saveOrQueueExpense } from '../lib/queueNotice'
 import Modal from '../components/Modal'
 import Spin from '../components/Spin'
 import RecurringCreateForm from '../components/RecurringCreateForm'
@@ -52,7 +52,7 @@ export default function Register({
   onSaved: (message?: string) => void
   onToast: Notify
   /** Cola de gastos sin enviar: si no hay red, lo anotado no se pierde */
-  queue: OfflineQueue
+  queue: ExpenseQueue
   /** A quién se mira en la app: Hogar parte en Compartido; Yo o la pareja, en Personal */
   scope: Scope
 }) {
@@ -76,6 +76,8 @@ export default function Register({
   const [newName, setNewName] = useState('')
   const [newBudget, setNewBudget] = useState('')
   const [busy, setBusy] = useState(false)
+  const savingExpense = useRef(false)
+  const attemptedExpense = useRef<ExpenseDraft | null>(null)
   // Identificador de lo que se está anotando: si hay que reenviar, la base reconoce que es lo mismo y no lo duplica
   const [draftId, setDraftId] = useState(newId)
   const setError = useToastError(onToast)
@@ -120,6 +122,7 @@ export default function Register({
 
   /** Gasto, pago de deuda o aporte: al cambiar, si solo hay una deuda o meta queda elegida */
   function chooseKind(k: TargetKind) {
+    if (savingExpense.current || attemptedExpense.current) return
     setKind(k)
     if (k === 'debt' && !myDebts.some((v) => v.debt.id === debtId)) setDebtId(myDebts.length === 1 ? myDebts[0]!.debt.id : '')
     if (k === 'goal' && !data.goals.some((g) => g.id === goalId)) setGoalId(data.goals.length === 1 ? data.goals[0]!.id : '')
@@ -127,6 +130,7 @@ export default function Register({
 
   /** Descarta lo anotado y deja la pantalla como recién abierta */
   function reset() {
+    attemptedExpense.current = null
     setKind('expense')
     setDigits('')
     setNote('')
@@ -177,7 +181,7 @@ export default function Register({
 
   async function save() {
     const spentOn = resolveSpentOn(date, today)
-    if (blocker || spentOn === null || missingTarget) return
+    if (busy || savingExpense.current || blocker || spentOn === null || missingTarget) return
     setBusy(true)
     setError(null)
     if (kind === 'debt' && debt) {
@@ -223,28 +227,47 @@ export default function Register({
       onSaved(`Aporte registrado\nSumaste **${money(amount)}** a **${goal.name}**.`)
       return
     }
-    // UI optimista: la pantalla vuelve al inicio al instante y el guardado sigue por detrás; si falla, el gasto queda en la cola
     const form = { amount, note: note.trim(), spent_on: spentOn, shared, paid_by: shared ? paidBy : hh.me.user_id, category_id: catId }
     const id = draftId
-    const result = await runOptimistic(
-      () => {
-        setDraftId(newId())
-        onSaved()
-      },
-      async () => {
-        const r = await insertExpenseRow(expenseRow(hh.household.id, id, form, hh.me.user_id))
-        if (!r.ok) throw new Error('No se pudo guardar el gasto')
-      },
-      () => void enqueueWithNotice(queue, { ...form, id }, onToast),
-    )
-    if (!result.ok) return
-    notifyPartner('expense', id)
-    await data.refresh()
-    onToast(`Gasto registrado\nSe anotaron **${money(amount)}** en ${catName ? `**${catName}**` : 'tus gastos'}.`, 'success', {
-      label: 'Deshacer',
-      durationMs: 10_000,
-      onAction: () => void undoExpense(id),
-    })
+    const previous = attemptedExpense.current
+    if (previous && !sameExpenseDraft(previous, form)) {
+      setError('El envío anterior sigue sin confirmar. Vuelve a los datos originales para reintentarlo.')
+      setBusy(false)
+      return
+    }
+
+    savingExpense.current = true
+    attemptedExpense.current = form
+    try {
+      const result = await saveOrQueueExpense(queue, hh.household.id, hh.me.user_id, { ...form, id }, onToast, false, undefined, previous !== null)
+      if (!queue.isActive()) return
+      if (result === 'rejected' || result === 'conflict') {
+        if (result === 'rejected' && !previous) attemptedExpense.current = null
+        setError('No pudimos confirmar el gasto. Revisa los datos e inténtalo de nuevo.')
+        return
+      }
+      if (result === 'retry' || result === 'inactive') return
+      attemptedExpense.current = null
+      setDraftId(newId())
+      onSaved()
+      if (result === 'queued') return
+
+      notifyPartner('expense', id)
+      await data.refresh()
+      if (queue.isActive()) onToast(`Gasto registrado\nSe anotaron **${money(amount)}** en ${catName ? `**${catName}**` : 'tus gastos'}.`, 'success', {
+        label: 'Deshacer',
+        durationMs: 10_000,
+        onAction: () => void undoExpense(id),
+      })
+    } catch (error) {
+      if (queue.isActive()) {
+        logError(error, 'Register')
+        setError('No pudimos confirmar el gasto. Inténtalo de nuevo con los mismos datos.')
+      }
+    } finally {
+      savingExpense.current = false
+      setBusy(false)
+    }
   }
 
   async function undoExpense(id: string) {
@@ -258,7 +281,9 @@ export default function Register({
     }
   }
 
-  const dirty = digits !== '' || note !== '' || kind !== 'expense'
+  const dirty = busy || digits !== '' || note !== '' || kind !== 'expense' || date !== '' ||
+    discount !== '' || pickedCat !== null || pickedShared !== null || paidBy !== hh.me.user_id ||
+    newName !== '' || newBudget !== ''
   // Con cambios sin guardar, el botón atrás de Android pide confirmar antes de salir
   useEffect(() => (dirty ? markDirty('register') : undefined), [dirty])
   const kinds: { key: TargetKind; label: string }[] = [

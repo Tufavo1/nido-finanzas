@@ -173,5 +173,5 @@ export default function App() {
         <Onboarding onDone={reload} step={usesGoogle(session.user) ? 'Paso 2 de 2' : undefined} />
       </Suspense>
     )
-  return <Shell hh={hh} reload={reload} />
+  return <Shell key={`${hh.me.user_id}:${hh.household.id}`} hh={hh} reload={reload} />
 }

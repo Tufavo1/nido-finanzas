@@ -1,6 +1,6 @@
 import EmptyState from '../components/EmptyState'
 import ScreenHelp from '../components/ScreenHelp'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Household } from '../App'
 import type { Expense, HouseholdData } from '../lib/data'
 import ScopeBar from '../components/ScopeBar'
@@ -11,6 +11,7 @@ import Avatar from '../components/Avatar'
 import Icon from '../components/Icon'
 import SectionHead from '../components/SectionHead'
 import { money, todayISO } from '../lib/format'
+import { markDirty } from '../lib/dirtyForms'
 import { useToastError } from '../lib/useToastError'
 import { supabase } from '../lib/supabase'
 import { computeMetrics } from '../lib/metrics'
@@ -25,8 +26,8 @@ import Modal from '../components/Modal'
 import Spin from '../components/Spin'
 import { useDesktop } from '../lib/useDesktop'
 import ExpenseToDebt from '../components/ExpenseToDebt'
-import { ConvertError, canConvertToDebt, undoExpenseToDebt } from '../lib/expenseToDebt'
-import { convertExpenseInDb, reinsertExpense, removePayment } from '../lib/expenseToDebtDb'
+import { canConvertToDebt } from '../lib/expenseToDebt'
+import { convertExpenseInDb, undoExpenseInDb } from '../lib/expenseToDebtDb'
 import type { DebtDest } from '../lib/expenseToDebtDb'
 
 export default function Expenses({
@@ -222,42 +223,57 @@ export default function Expenses({
 
   const [toDebt, setToDebt] = useState(false)
   const [converting, setConverting] = useState(false)
+  const conversionInFlight = useRef(false)
 
-  /** «Fue pago de una deuda»: pago primero, gasto fuera después; si el borrado falla se retira el pago. */
+  /** Convierte y revierte a través de RPC transaccionales. */
   async function convert(e: Expense, dest: DebtDest) {
+    if (conversionInFlight.current) return
+    conversionInFlight.current = true
     setConverting(true)
     setError(null)
     try {
-      const r = await convertExpenseInDb({ householdId: hh.household.id, meId: hh.me.user_id, expense: e, dest })
+      const r = await convertExpenseInDb({ meId: hh.me.user_id, expense: e, dest })
       setSelExp(null)
       setToDebt(false)
       onToast('Listo, ahora cuenta como pago de deuda\nSe quitó de tus gastos.', 'success', {
         label: 'Deshacer',
         onAction: () => {
-          void undoExpenseToDebt({ reinsertExpense: () => reinsertExpense(e, data.debts), deletePayment: () => removePayment(r.paymentId) })
+          void undoExpenseInDb(hh.me.user_id, r)
             .then(() => data.refresh())
             .then(() => onToast('Deshecho\nVolvió a tus gastos.', 'info'))
             .catch(() => onToast('No se pudo deshacer\nRevisa tu conexión e inténtalo de nuevo.', 'error'))
         },
       })
       await data.refresh()
-    } catch (err) {
-      const stage = err instanceof ConvertError ? err.stage : 'payment'
-      setError(
-        stage === 'compensate'
-          ? 'No pudimos terminar el cambio y puede verse doble. Revisa tus gastos y tus pagos de deuda.'
-          : 'No se pudo pasar el gasto a pago de deuda. No se cambió nada; revisa tu conexión e intenta de nuevo.',
-      )
+    } catch {
+      setError('No pudimos confirmar la conversión. Revisa tus gastos e intenta de nuevo con la misma deuda.')
     } finally {
+      conversionInFlight.current = false
       setConverting(false)
     }
   }
 
   const [selExp, setSelExp] = useState<string | null>(null)
   const selExpRow = selExp ? list.find((e) => e.id === selExp) : undefined
+  const [leaveEdit, setLeaveEdit] = useState<'detail' | 'close' | null>(null)
+  const editingDirty = !!selExpRow && editExp === selExpRow.id && (
+    String(selExpRow.fullAmount ?? selExpRow.amount) !== eAmount ||
+    (selExpRow.note ?? '') !== eNote || selExpRow.category_id !== eCat ||
+    selExpRow.shared !== eShared || selExpRow.paid_by !== ePaidBy || selExpRow.spent_on !== eDate
+  )
+  useEffect(() => editingDirty || (editExp !== null && busy) ? markDirty('edit-expense') : undefined, [editingDirty, editExp, busy])
+
+  function requestEditExit(where: 'detail' | 'close') {
+    if (busy && editExp !== null) return
+    if (leaveEdit) { setLeaveEdit(null); return }
+    if (editingDirty) { setLeaveEdit(where); return }
+    if (where === 'close') closeExp()
+    else setEditExp(null)
+  }
   function closeExp() {
     setSelExp(null)
     setEditExp(null)
+    setLeaveEdit(null)
     setConfirmId(null)
     setToDebt(false)
     setError(null)
@@ -720,16 +736,26 @@ export default function Expenses({
       )}
 
       {selExpRow && (
-        <Modal label={`Detalle de ${selExpRow.note || 'gasto'}`} onClose={closeExp}>
+        <Modal label={`Detalle de ${selExpRow.note || 'gasto'}`} onClose={() => requestEditExit('close')}>
           <div className="card cat-sheet">
             <div className="stack cat-detail">
             <div className="row between">
               <span className={selExpRow.shared ? 'tag' : 'tag alt'}>{selExpRow.shared ? 'Compartido' : 'Personal'}</span>
-              <button type="button" className="btn ghost small" onClick={closeExp}>
+              <button type="button" className="btn ghost small" onClick={() => requestEditExit('close')}>
                 Cerrar
               </button>
             </div>
-            {editExp === selExpRow.id ? (
+            {leaveEdit ? (
+              <div className="stack">
+                <h2>¿Salir sin guardar los cambios?</h2>
+                <p>El gasto conservará sus datos anteriores.</p>
+                <button type="button" className="btn" onClick={() => setLeaveEdit(null)}>Seguir editando</button>
+                <button type="button" className="btn ghost" onClick={() => {
+                  if (leaveEdit === 'close') closeExp()
+                  else { setLeaveEdit(null); setEditExp(null) }
+                }}>Salir sin guardar</button>
+              </div>
+            ) : editExp === selExpRow.id ? (
               <>
                 <strong className="cat-title">Editar información</strong>
                 <div className="stack tight">
@@ -793,7 +819,7 @@ export default function Expenses({
                     <button type="button" className="btn small" disabled={busy} onClick={() => void saveEdit(selExpRow.id)}>
                       {busy ? <Spin label="Guardando…" /> : 'Guardar'}
                     </button>
-                    <button type="button" className="btn ghost small" onClick={() => setEditExp(null)}>
+                    <button type="button" className="btn ghost small" onClick={() => requestEditExit('detail')}>
                       Cancelar
                     </button>
                   </div>
@@ -839,7 +865,7 @@ export default function Expenses({
                     <ExpenseToDebt
                       amount={selExpRow.amount}
                       note={selExpRow.note ?? ''}
-                      debts={data.debts.filter((x) => !x.archived)}
+                      debts={data.debts.filter((x) => !x.archived && (x.owner_id === null || x.owner_id === hh.me.user_id))}
                       busy={converting}
                       onConfirm={(dest) => void convert(selExpRow, dest)}
                       onCancel={() => setToDebt(false)}

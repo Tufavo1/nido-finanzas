@@ -230,7 +230,7 @@ class ContigoNativePlugin : Plugin() {
         val key = call.getString("key") ?: return call.reject("Falta la clave", "INVALID_ARGUMENT")
         if (CaptureGraph.isReservedKey(key)) return call.reject("Clave reservada", "RESERVED_KEY")
         val value = try {
-            graph.session.get(key)
+            graph.session.get(key, preserveUnreadable = key.startsWith("queue-"))
         } catch (e: Exception) {
             // Fallo pasajero del Keystore: se rechaza en vez de responder «no hay valor», que haria a la app pisar la sesion o la cola (A1)
             graph.prefs.recordFailure(e.javaClass.simpleName, System.currentTimeMillis())

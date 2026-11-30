@@ -33,6 +33,7 @@ export default function Security({
   onToast,
   onHelp,
   onProfile,
+  onSignOut,
   capture,
   onCapture,
   onCleared,
@@ -43,6 +44,7 @@ export default function Security({
   onToast: Notify
   onHelp: () => void
   onProfile: () => void
+  onSignOut?: (signOut: () => Promise<void>) => void
   capture: CaptureConfig
   onCapture: (next: CaptureConfig) => Promise<void>
   onCleared: () => void
@@ -191,7 +193,7 @@ export default function Security({
         </SettingsItem>
       </div>
 
-      <button className="btn danger" type="button" onClick={() => void signOutClean()}>
+      <button className="btn danger" type="button" onClick={() => { if (onSignOut) onSignOut(signOutClean); else void signOutClean() }}>
         Cerrar sesión
       </button>
       <p className="muted small-text app-footer">{copyright()}</p>

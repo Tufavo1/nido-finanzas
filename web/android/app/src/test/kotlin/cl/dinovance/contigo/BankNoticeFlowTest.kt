@@ -40,8 +40,8 @@ class BankNoticeFlowTest {
         override fun autoEnabled(bank: String) = true
         override fun maxClp() = 1_000_000L
     }
-    // Categoria aprendida para todo: si el gasto fuera elegible se guardaria solo
-    private val profile = AutoProfile(owner, uid, hid, uid, true, mapOf(MerchantKey.of("Ganaderia Rio Bueno") to cat, "w:compra" to cat, "w:ganaderia" to cat))
+    // Solo la clave completa del comercio puede soltar un guardado automatico.
+    private val profile = AutoProfile(owner, uid, hid, uid, true, mapOf(MerchantKey.of("Ganaderia Rio Bueno S.a") to cat))
     private val notifier = RecordingNotifier()
     private fun p() = CaptureProcessor({ setOf(bank) }, repo, notifier, RecordingHealth(), { now }, { java.util.UUID.randomUUID().toString() },
         ownerProvider = { owner }, requireOwner = true, auto = cfg, profile = { profile }, onAutoSaved = { synced++ })
@@ -73,6 +73,13 @@ class BankNoticeFlowTest {
     }
 
     @Test
+    fun `otro comercio que empieza igual queda pendiente`() {
+        assertEquals(Outcome.STORED, send("Compraste \$6.778 en Ganaderia Distinta Con tu Debito Banco Falabella"))
+        assertFalse(repo.list().single().autoSaved)
+        assertEquals(0, synced)
+    }
+
+    @Test
     fun `una compra con categoria aprendida si se guarda sola (control)`() {
         assertEquals(Outcome.STORED, send("Compraste \$6.778 en Ganaderia Rio Bueno S.a Santiago Chl Con tu Debito Banco Falabella"))
         assertTrue(repo.list().single().autoSaved); assertEquals(1, synced)
@@ -81,6 +88,7 @@ class BankNoticeFlowTest {
     @Test
     fun `el dedupe no confunde tipos, mismo monto como gasto, ingreso y pago de deuda`() {
         val proc = p()
+        val incomePosted = now + 1_000
         assertEquals(Outcome.STORED, proc.process(bank, null, "Compraste \$10.000 en Tienda Demo Con tu Debito Banco Falabella", now))
         now += 1_000
         assertEquals(Outcome.STORED, proc.process(bank, null, "Recibiste \$10.000 Te transfirieron \$10.000 a tu Cuenta Banco Falabella 2236.", now))
@@ -93,7 +101,7 @@ class BankNoticeFlowTest {
         assertTrue(repo.list().filter { it.candidate.kind != Kind.EXPENSE }.none { it.possibleDuplicate })
         // el mismo ingreso repetido SI es duplicado
         now += 1_000
-        assertEquals(Outcome.DUPLICATE, proc.process(bank, null, "Recibiste \$10.000 Te transfirieron \$10.000 a tu Cuenta Banco Falabella 2236.", now))
+        assertEquals(Outcome.DUPLICATE, proc.process(bank, null, "Recibiste \$10.000 Te transfirieron \$10.000 a tu Cuenta Banco Falabella 2236.", incomePosted))
     }
 
     @Test

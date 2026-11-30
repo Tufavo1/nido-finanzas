@@ -531,7 +531,7 @@ export function unassignedCardExpenses<E extends PaidExpense = Expense>(expenses
 }
 
 /** Compras con tarjeta que sí quedan cargadas a alguna tarjeta registrada */
-function assignedCardExpenses<E extends PaidExpense>(expenses: E[], debts: Debt[]): E[] {
+export function assignedCardExpenses<E extends PaidExpense>(expenses: E[], debts: Debt[]): E[] {
   const cards = debts.filter(isCard)
   return expenses.filter((e) => isCardExpense(e) && cards.some((c) => cardCharges(c, [e], debts).length > 0))
 }

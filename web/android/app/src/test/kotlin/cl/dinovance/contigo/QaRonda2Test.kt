@@ -33,32 +33,29 @@ class QaRonda2Test {
 
     private fun feed(p: CaptureProcessor, text: String) = p.process(bank, null, text, now)
 
-    // Diseno declarado: descarte solo < 45 s; entre 45 s y 2 min se guarda como «posible duplicado».
-    // Pero la huella incluye el MINUTO del aviso: dos avisos iguales del mismo minuto (p. ej. 5 s y 55 s) comparten huella y se descartan.
     @Test
     fun `dos compras iguales separadas por 50 s dentro del mismo minuto no se descartan (R2-01)`() {
         val p = processor()
         val text = "Compra aprobada por $2.500 en CAFE DEMO NORTE."
         assertEquals(Outcome.STORED, feed(p, text))
         now += 50_000 // 12:00:55: mismo minuto, 50 s despues
-        assertEquals("compra real a 50 s descartada por compartir huella (la huella solo mira el minuto): contradice el diseno de 45 s", Outcome.STORED, feed(p, text))
+        assertEquals(Outcome.STORED, feed(p, text))
         assertTrue(repo.list().last().possibleDuplicate)
     }
 
-    // H-14: un aviso sin comercio se «completa» con el siguiente. Pero el borrador sigue marcado como «sin comercio» y absorbe TODO lo que venga.
     @Test
-    fun `completar un borrador sin comercio no fusiona dos compras distintas (R2-02)`() {
+    fun `un borrador sin comercio no absorbe dos avisos posteriores sin identidad (R2-02)`() {
         val p = processor()
         feed(p, "Cargo por $4.000 aprobado en tu tarjeta *0000.")
         now += 10_000
         feed(p, "Compra aprobada por $4.000 en KIOSCO ALFA.")
         now += 10_000
         feed(p, "Compra aprobada por $4.000 en KIOSCO BETA.")
+        assertEquals(3, repo.list().size)
         val merchants = repo.list().mapNotNull { it.candidate.merchant }
         assertTrue("KIOSCO ALFA y KIOSCO BETA son compras distintas; quedaron $merchants (la segunda pisa a la primera)", merchants.any { it.contains("Alfa", true) } && merchants.any { it.contains("Beta", true) })
     }
 
-    // Cuando se completa un borrador la notificacion visible no se actualiza (sigue mostrando solo el monto).
     // (a) Sin sesion no hay dueno y el aviso se pierde. Al menos debe quedar constancia para avisar a la persona despues.
     @Test
     fun `los avisos que llegan sin sesion dejan constancia para avisar a la persona (R2-03)`() {

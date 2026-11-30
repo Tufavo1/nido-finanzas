@@ -29,9 +29,9 @@ export function useAutoSync({ userId, householdId, shared, categories, history, 
     const key = ownerKeyOf(userId, householdId)
     const profile = buildAutoProfile({ userId, householdId, shared, categories, history })
     let cancelled = false
+    const gen = currentGeneration()
     const t = window.setTimeout(() => {
       // Cola serial: el dueño se fija primero y el perfil solo se envía si nadie borró o cambió de cuenta entre tanto
-      const gen = currentGeneration()
       const stale = (): boolean => cancelled || gen !== currentGeneration()
       void enqueueNative(async () => {
         if (stale()) return

@@ -98,14 +98,15 @@ class FalabellaWalletFlujoTest {
     }
 
     @Test
-    fun `el mismo aviso de Falabella repetido (otra clave, a 30 s) no duplica, y reenviado con su clave tampoco`() {
+    fun `dos avisos iguales de Falabella con distinta identidad se conservan y el reenvio exacto se deduplica`() {
         val t = "Compraste \$6.778 en Ganaderia Rio Bueno S.a Santiago Chl Con tu Debito Banco Falabella"
         assertEquals(Outcome.STORED, send(bank, null, t, key = "k1", whenMillis = 1L))
         seconds(30)
-        assertEquals(Outcome.DUPLICATE, send(bank, null, t))
+        assertEquals(Outcome.STORED, send(bank, null, t, key = "k2", whenMillis = 1L))
+        assertTrue(repo.list().last().possibleDuplicate)
         seconds(600)
         assertEquals(Outcome.DUPLICATE, send(bank, null, t, key = "k1", whenMillis = 1L)) // NoticeLedger: misma identidad, sin ventana
-        assertEquals(1, repo.list().size)
+        assertEquals(2, repo.list().size)
     }
 
     @Test

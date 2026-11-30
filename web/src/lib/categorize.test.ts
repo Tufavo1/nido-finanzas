@@ -22,8 +22,8 @@ describe('suggestCategory: adivinar la categoría de un gasto', () => {
     expect(suggestCategory('Lider', cats, h)).toBe('super')
   })
 
-  it('reconoce el mismo comercio aunque cambie la sucursal', () => {
-    expect(suggestCategory('Starbucks Costanera', cats, [past('Starbucks Providencia', 'super')])).toBe('super')
+  it('no hereda una categoría por compartir la primera palabra', () => {
+    expect(suggestCategory('Starbucks Costanera', cats, [past('Starbucks Providencia', 'super')])).toBe('ocio')
   })
 
   it('sin historial usa comercios conocidos', () => {

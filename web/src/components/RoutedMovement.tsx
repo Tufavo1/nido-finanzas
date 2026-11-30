@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Dinovance
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import CategoryPicker from './CategoryPicker'
 import { suggestCategory } from '../lib/categorize'
 import { matchDebt, moveChoice, preselectDebt } from '../lib/debtMatch'
@@ -12,6 +12,7 @@ import { digitsOnly, dots } from '../lib/ui'
 type Target = 'debt' | 'new' | 'expense'
 
 interface Props {
+  explanation?: ReactNode
   d: NativeDraft
   dayLabel: string
   debts: DebtLite[]
@@ -25,7 +26,7 @@ interface Props {
   run: (job: (() => Promise<void>) | undefined) => void
   onPayDebt?: (d: NativeDraft, debtId: string) => Promise<void>
   onPayNewDebt?: (d: NativeDraft, name: string, balance: number) => Promise<void>
-  onSaveAsExpense: (d: NativeDraft, categoryId: string) => Promise<void>
+  onSaveAsExpense: (d: NativeDraft, categoryId: string, shared: boolean) => Promise<void>
   onIgnore: (d: NativeDraft) => void
   /** Lo que queda del mes si se guarda así; null = sin dato de sueldo, no se muestra */
   monthLeft?: (d: NativeDraft, effect: MonthEffect, debtId?: string) => number | null
@@ -74,7 +75,7 @@ export function Choices<T extends string>({ label, value, options, onChange, dis
  * «Pagaste a tu tarjeta» y «Transferiste a …»: pregunta a dónde va (una deuda, una deuda nueva o un gasto) y guarda con UN solo botón.
  * Lo que no se eligió queda fuera de la vista. Nunca se guarda solo.
  */
-export default function RoutedMovement({ d, dayLabel, debts, debtsNote, categories, history, off, run, onPayDebt, onPayNewDebt, onSaveAsExpense, onIgnore, monthLeft }: Props) {
+export default function RoutedMovement({ d, explanation, dayLabel, debts, debtsNote, categories, history, off, run, onPayDebt, onPayNewDebt, onSaveAsExpense, onIgnore, monthLeft }: Props) {
   const transfer = d.kind === 'TRANSFER_OUT'
   // La transferencia se compara por el destinatario; el pago de tarjeta, por la cuenta del aviso
   const match = matchDebt(transfer ? (d.merchant ?? d.account) : d.account, debts)
@@ -85,13 +86,17 @@ export default function RoutedMovement({ d, dayLabel, debts, debtsNote, categori
   const [balance, setBalance] = useState('')
   const suggested = d.merchant ? suggestCategory(d.merchant, categories, history) : null
   const [cat, setCat] = useState<string | null>(suggested)
+  const [scope, setScope] = useState('')
+  const [confirmed, setConfirmed] = useState<string | null>(null)
   const [picking, setPicking] = useState(false)
   const catName = categories.find((c) => c.id === cat)?.name
 
   const title = transfer ? `Transferencia ${money(d.amountClp)}` : `Pago de tarjeta ${money(d.amountClp)}`
   const balanceNum = Number(balance) || 0
   const effect: MonthEffect = target === 'expense' ? 'expense' : target === 'new' ? 'newdebt' : 'debt'
-  const ready = target === 'debt' ? debtId !== null : target === 'new' ? name.trim() !== '' && balanceNum > 0 : cat !== null
+  const destinationReady = target === 'debt' ? debtId !== null : target === 'new' ? name.trim() !== '' && balanceNum > 0 : cat !== null && scope !== ''
+  const confirmationKey = JSON.stringify([target, debtId, name.trim(), balanceNum, cat, scope, d.amountClp])
+  const ready = destinationReady && confirmed === confirmationKey
   const left = ready || target === 'expense' ? (monthLeft?.(d, effect, debtId ?? undefined) ?? null) : null
   const hintId = `hint-${d.id}`
 
@@ -99,7 +104,7 @@ export default function RoutedMovement({ d, dayLabel, debts, debtsNote, categori
     if (!ready) return
     if (target === 'debt') run(onPayDebt && (() => onPayDebt(d, debtId!)))
     else if (target === 'new') run(onPayNewDebt && (() => onPayNewDebt(d, name.trim(), balanceNum)))
-    else run(() => onSaveAsExpense(d, cat!))
+    else run(() => onSaveAsExpense(d, cat!, scope === 'shared'))
   }
 
   const topOptions: { value: Target; text: string }[] = transfer
@@ -140,6 +145,7 @@ export default function RoutedMovement({ d, dayLabel, debts, debtsNote, categori
       )}
       {target === 'new' && (
         <div className="stack tight">
+          <p className="muted small-text">La deuda nueva y este pago serán compartidos en tu hogar.</p>
           <div className="field">
             <label htmlFor={`dn-${d.id}`}>Nombre de la deuda</label>
             <input id={`dn-${d.id}`} className="input" maxLength={60} autoComplete="off" value={name} disabled={off} onChange={(e) => setName(e.target.value)} />
@@ -166,14 +172,24 @@ export default function RoutedMovement({ d, dayLabel, debts, debtsNote, categori
           {left < 0 ? `Después de guardar te faltarían ${money(-left)} este mes.` : `Después de guardar te quedan ${money(left)} este mes.`}
         </span>
       )}
+      {explanation}
+      {target === 'expense' && <label className="field">Alcance del gasto
+        <select className="input" value={scope} onChange={(e) => setScope(e.target.value)}>
+          <option value="">Elige el alcance</option><option value="personal">Personal</option><option value="shared">Compartido</option>
+        </select>
+      </label>}
+      <label className="row">
+        <input type="checkbox" checked={confirmed === confirmationKey} disabled={off} onChange={(e) => setConfirmed(e.target.checked ? confirmationKey : null)} />
+        Confirmo el monto y cómo registrar este movimiento
+      </label>
       {!ready && (
         <span className="muted small-text" id={hintId}>
-          {target === 'debt' ? 'Elige una deuda para guardar.' : target === 'new' ? 'Escribe el nombre y cuánto debes.' : 'Elige una categoría para guardar.'}
+          {destinationReady ? 'Marca la confirmación para guardar.' : target === 'debt' ? 'Elige una deuda para guardar.' : target === 'new' ? 'Escribe el nombre y cuánto debes.' : 'Elige una categoría y el alcance del gasto.'}
         </span>
       )}
       <div className="row detected-actions">
         <button type="button" className="btn" disabled={off || !ready} aria-describedby={ready ? undefined : hintId} onClick={save}>
-          Guardar
+          Confirmar y guardar
         </button>
         <button type="button" className="btn ghost small" disabled={off} onClick={() => onIgnore(d)}>
           Ignorar

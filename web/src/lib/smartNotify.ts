@@ -1,6 +1,5 @@
 import { compareAlerts } from './engine'
 import type { Alert } from './engine'
-import { plain } from './plain'
 
 const SEEN = 'contigo-seen-alerts'
 const LOG = 'contigo-notify-log'
@@ -19,6 +18,8 @@ export interface NotifyLog {
   t: number
 }
 const PREF = 'contigo-smart-notify'
+const NOTICE_TITLE = 'Contigo'
+const NOTICE_BODY = 'Tienes un aviso en Contigo'
 
 export function smartNotifyEnabled(): boolean {
   try {
@@ -94,9 +95,10 @@ export async function notifyNewAlerts(alerts: Alert[], now: Date = new Date()): 
   try {
     const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.ready : null
     for (const a of fresh) {
-      const opts = { body: plain(a.detail), icon: '/pwa-192x192.png', badge: '/pwa-64x64.png', tag: a.id }
-      if (reg) await reg.showNotification(plain(a.title), opts)
-      else new Notification(plain(a.title), opts)
+      // La notificación se ve con la pantalla bloqueada: texto genérico, sin montos ni nombres (el detalle está dentro de la app)
+      const opts = { body: NOTICE_BODY, icon: '/pwa-192x192.png', badge: '/pwa-64x64.png', tag: a.id }
+      if (reg) await reg.showNotification(NOTICE_TITLE, opts)
+      else new Notification(NOTICE_TITLE, opts)
     }
     const cutoff = now.getTime() - 30 * DAY
     const next = [...log, ...fresh.map((a) => ({ id: a.id, t: now.getTime() }))].filter((l) => l.t >= cutoff).slice(-300)

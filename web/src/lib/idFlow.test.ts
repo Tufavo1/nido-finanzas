@@ -20,7 +20,7 @@ function setup(results: ({ code?: string; message: string } | null)[]) {
       return { error: results.shift() ?? null }
     },
   })
-  return { queue, sentIds, toasts, notify: (t: string) => void toasts.push(t) }
+  return { queue: { ...queue, requestSync: () => undefined }, sentIds, toasts, notify: (t: string) => void toasts.push(t) }
 }
 
 describe('el id del gasto desde el borrador hasta el reenvío', () => {

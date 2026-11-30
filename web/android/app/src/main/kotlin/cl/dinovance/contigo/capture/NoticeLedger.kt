@@ -8,7 +8,7 @@ import java.security.MessageDigest
 /**
  * Un aviso que llega al procesador. [key] es la clave de Android (StatusBarNotification.key) y [whenMillis] el `when` que fija la app
  * (Notification.when): juntos distinguen «el sistema reenvio o actualizo el MISMO aviso» de «aviso nuevo con el mismo monto».
- * Sin [key] (caminos antiguos) solo se usa la ventana de 45 s / 2 min de siempre.
+ * Sin [key] se exige el mismo paquete, postTime y contenido para suprimir una reentrega.
  */
 data class IncomingNotice(
     val packageName: String,
@@ -22,7 +22,7 @@ data class IncomingNotice(
 
 /**
  * Registro persistente y cifrado de los avisos ya convertidos en borrador, para deduplicar aunque el proceso muera (la memoria del
- * procesador se pierde) y fuera de la ventana de 45 s. Guarda SOLO resumenes SHA-256 (identidad, «ranura» = paquete+clave, monto),
+ * procesador se pierde) y fuera de la ventana de revisión. Guarda SOLO resumenes SHA-256 (identidad, «ranura» = paquete+clave, monto),
  * el `when`, el id del borrador y la hora; jamas texto, monto ni clave en claro. Tope de [max] entradas y 48 h. Nunca lanza.
  *
  * R7: agregar lee con readChecked; ante un fallo PASAJERO del Keystore NO reescribe el registro (antes lo dejaba vacio y el mismo

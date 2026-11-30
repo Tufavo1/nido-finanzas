@@ -6,6 +6,7 @@ import cl.nido.parser.Kind
 import cl.nido.parser.NoticeStyle
 import cl.nido.parser.NotificationParser
 import cl.nido.parser.ParseRejection
+import cl.nido.parser.ParsedCandidate
 import java.util.TimeZone
 
 enum class Outcome { IGNORED_PACKAGE, NO_SESSION, NOT_A_MOVEMENT, DUPLICATE, STORED, QUEUE_FULL, FAILED }
@@ -69,7 +70,7 @@ class CaptureProcessor(
     /** Fuentes con captura verificada (BankPresets.VERIFIED); se inyecta solo en pruebas. */
     private val verifiedSources: Set<String> = BankPresets.VERIFIED,
 ) {
-    private class Stored(val fingerprint: String, val key: String, val amount: Long, var blankMerchant: Boolean, val draftId: String, val at: Long)
+    private class Stored(val owner: String?, val candidate: ParsedCandidate, val key: String, val at: Long)
 
     // Solo recuerda lo GUARDADO; un descarte no renueva la ventana (H-04).
     private val recent = ArrayList<Stored>()
@@ -147,49 +148,33 @@ class CaptureProcessor(
         // Solo la plata que te mandan («Recibiste»): un abono, devolucion o reversa es INCOME pero lo revisa la persona.
         val isIncome = candidate.kind == Kind.INCOME && parsed.extraIncome
         health.recordEvent(now)
-        // (ronda 5) Mismo aviso reenviado o actualizado por el sistema: por clave + contenido + `when`, persistente y sin ventana de tiempo.
-        val ids = NoticeIds.of(n, candidate.kind, candidate.amountClp)
-        if (ids.identity != null && ledger?.has(ids.identity) == true) return Outcome.DUPLICATE
-        if (sameNoticeUpdated(ids, n, candidate, orphan, now)) return Outcome.DUPLICATE
-        // Reintento tras morir el proceso entre guardar y marcar: el MISMO aviso (misma huella y misma hora de publicacion) ya es un borrador
-        if (repository.list().any { it.sourcePackage == packageName && it.postedAtMillis == postedAtMillis && it.candidate.fingerprint == candidate.fingerprint }) {
-            remember(ids, n, "")
+        val ids = NoticeIds.of(n, candidate)
+        val crossSource = isExpense && candidate.confidence != Confidence.LOW && !parsed.ambiguousAmount &&
+            bankId in BankPresets.VERIFIED && (!requireOwner || owner != null)
+        val replay = ledger?.has(ids.identity) == true ||
+            repository.list().any { it.noticeIdentity == ids.identity }
+        if (replay || sameNoticeUpdated(ids, n, candidate, owner, orphan, now)) {
+            diag(DiagReason.DUPLICATE, bankId, raw, shape)
             return Outcome.DUPLICATE
         }
-        // La misma compra ya avisada por OTRA app (banco y Billetera Google): no se crea otro borrador.
-        val crossSource = isExpense && candidate.confidence != Confidence.LOW
-        if (crossSource && sameCompraOtherSource(ids, n, candidate, orphan, bankId, raw, shape, now)) return Outcome.DUPLICATE
+        val crossReview = if (crossSource) {
+            when (val result = purchases.match(packageName, candidate.amountClp, postedAtMillis, now,
+                PurchaseMemory.Evidence.of(owner, bankId!!, candidate, raw), ids.identity)) {
+                is PurchaseMemory.Match.Mirror -> {
+                    mergeMirror(ids, candidate, result.entry, owner, orphan, bankId, raw, shape)
+                    return Outcome.DUPLICATE
+                }
+                PurchaseMemory.Match.Review -> true
+                PurchaseMemory.Match.None -> false
+            }
+        } else false
         recent.removeAll { now - it.at >= DEDUPE_WINDOW_MILLIS }
         val key = dedupeKey(candidate.kind, candidate.amountClp, candidate.merchant)
-        // Mismo aviso repetido: misma huella o mismo monto y comercio a menos de 45 s de lo ULTIMO GUARDADO (el sistema reenvia
-        // el aviso, p. ej. al cambiar de minuto). Se mide en segundos, no por el minuto de la huella (R2-01); no renueva la ventana.
-        val repeated = recent.lastOrNull { (it.fingerprint == candidate.fingerprint || it.key == key) && now - it.at < SAME_NOTICE_WINDOW_MILLIS }
-        if (repeated != null) {
-            diag(DiagReason.DUPLICATE, bankId, raw, shape)
-            // Se anota: si el sistema reenvia ESTE aviso (misma clave y mismo `when`) pasada la ventana, sigue siendo el mismo
-            remember(ids, n, repeated.draftId)
-            return Outcome.DUPLICATE
+        // Comercio e importe coincidentes solo marcan revisión, incluso dentro de 45 segundos.
+        val maybe = crossReview || recent.any {
+            it.owner == owner && (it.key == key || (isExpense && it.candidate.kind == Kind.EXPENSE &&
+                it.candidate.amountClp == candidate.amountClp && (it.candidate.merchant.isNullOrBlank() || candidate.merchant.isNullOrBlank())))
         }
-        // Un cargo sin comercio que se actualiza con mas detalle completa SU borrador, una sola vez (H-14, R2-02).
-        // Con otro comercio despues ya no se fusiona: son compras distintas.
-        val refined = recent.firstOrNull { it.blankMerchant && it.amount == candidate.amountClp && candidate.merchant != null && isExpense && now - it.at < REFINE_WINDOW_MILLIS }
-        if (refined != null) {
-            // Se completa dentro de update (leer-modificar-escribir de una vez) y SOLO si sigue esperando a la persona: si ya lo
-            // confirmo o se guardo solo, no se le cambia nada y el aviso cuenta como el mismo (B2).
-            var updated: Draft? = null
-            var settled = false
-            val found = repository.update(refined.draftId) { d ->
-                if (d.status == DraftStatus.PENDING) d.copy(candidate = candidate).also { updated = it } else d.also { settled = true }
-            }
-            if (found && (updated != null || settled)) {
-                refined.blankMerchant = false
-                if (!orphan) updated?.let(notifier::show)
-                remember(ids, n, refined.draftId)
-                return Outcome.DUPLICATE
-            }
-        }
-        // Otro aviso igual pero dentro de 2 min: puede ser otro cafe. Se guarda marcado, la persona decide (H-04).
-        val maybe = recent.any { it.key == key }
         // Registro automatico: banco asociado y activado, dentro del tope, confianza ALTA, gasto, categoria aprendida, dueno con
         // perfil vigente y sin duda de duplicado. Cualquier otra cosa pide confirmacion como siempre.
         // Un aviso viejo reentregado (la fecha de su texto es de otro dia) nunca se guarda solo: queda para que la persona decida.
@@ -201,7 +186,7 @@ class CaptureProcessor(
         val saveAlone = autoCategory != null || autoIncome
         val draft = Draft(
             newId(), candidate, postedAtMillis, now, if (saveAlone) DraftStatus.CONFIRMED else DraftStatus.PENDING,
-            packageName, owner, maybe, autoCategory, saveAlone, ambiguousAmount = parsed.ambiguousAmount, staleDate = stale,
+            packageName, owner, maybe, autoCategory, saveAlone, ambiguousAmount = parsed.ambiguousAmount, staleDate = stale, noticeIdentity = ids.identity,
         )
         if (!addOrMakeRoom(draft, owner)) {
             health.recordFailure("QueueFull", now)
@@ -209,9 +194,9 @@ class CaptureProcessor(
             notifier.queueFull()
             return Outcome.QUEUE_FULL
         }
-        remember(ids, n, draft.id)
-        if (crossSource) purchases.add(packageName, candidate.amountClp, postedAtMillis, draft.id, now)
-        recent.add(Stored(candidate.fingerprint, key, candidate.amountClp, isExpense && candidate.merchant.isNullOrBlank(), draft.id, now))
+        remember(ids, draft.id)
+        if (crossSource) purchases.add(packageName, candidate.amountClp, postedAtMillis, draft.id, now, PurchaseMemory.Evidence.of(owner, bankId!!, candidate, raw))
+        recent.add(Stored(owner, candidate, key, now))
         while (recent.size > MAX_RECENT) recent.removeAt(0)
         if (orphan) {
             health.recordFailure("NoSession", now)
@@ -243,32 +228,21 @@ class CaptureProcessor(
         try { diag?.add(reason, bankId, raw, shape, strictDiag) } catch (e: Exception) { health.recordFailure("DiagFailed", clock()) }
     }
 
-    /**
-     * Regla CROSS-FUENTE: este gasto y uno de OTRA app con el mismo monto y postTime a menos de 10 min son la misma compra
-     * ([PurchaseMemory]). Gana el primero; este no crea borrador y queda en el diagnostico como DUPLICATE. Si el primero sigue pendiente y
-     * no tenia comercio, se completa con el de este (y su confianza), una sola vez. Si el primero ya se guardo, se envio o se ignoro,
-     * igual se descarta. Dentro de la MISMA app no aplica: alli manda la logica de siempre.
-     */
-    private fun sameCompraOtherSource(
-        ids: NoticeIds, n: IncomingNotice, c: cl.nido.parser.ParsedCandidate, orphan: Boolean, bankId: String?, raw: String, shape: NoticeShape, now: Long,
-    ): Boolean {
-        val match = purchases.claim(n.packageName, c.amountClp, n.postedAtMillis, now) ?: return false
-        val old = repository.list().firstOrNull { it.id == match.draftId }
-        if (old != null && old.status == DraftStatus.PENDING && old.candidate.kind == Kind.EXPENSE) {
-            // Se completa dentro de update (leer-modificar-escribir de una vez) y solo si sigue esperando a la persona
-            var changed: Draft? = null
-            repository.update(old.id) { d ->
-                val merged = if (d.status == DraftStatus.PENDING) completeFromMirror(d.candidate, c) else d.candidate
-                if (merged == d.candidate) d else d.copy(candidate = merged).also { changed = it }
-            }
-            changed?.let { d ->
-                recent.firstOrNull { it.draftId == d.id }?.blankMerchant = d.candidate.merchant.isNullOrBlank()
-                if (!orphan) notifier.show(d)
+    private fun mergeMirror(
+        ids: NoticeIds, c: ParsedCandidate, match: PurchaseMemory.Entry,
+        owner: String?, orphan: Boolean, bankId: String, raw: String, shape: NoticeShape,
+    ) {
+        var changed: Draft? = null
+        repository.update(match.draftId) { draft ->
+            if (draft.ownerKey != owner || draft.status != DraftStatus.PENDING || draft.candidate.kind != Kind.EXPENSE) draft
+            else {
+                val merged = completeFromMirror(draft.candidate, c)
+                if (merged == draft.candidate) draft else draft.copy(candidate = merged).also { changed = it }
             }
         }
+        if (!orphan) changed?.let(notifier::show)
         diag(DiagReason.DUPLICATE, bankId, raw, shape)
-        remember(ids, n, match.draftId)
-        return true
+        remember(ids, match.draftId)
     }
 
     /**
@@ -287,57 +261,49 @@ class CaptureProcessor(
         )
     }
 
-    /** Resumenes del aviso: identidad (ranura + `when` + contenido), ranura (paquete + clave de Android) y monto. Solo hashes. */
-    private class NoticeIds(val identity: String?, val slot: String?, val money: String) {
+    private class NoticeIds(val identity: String, val slot: String?, val money: String, val stamp: Long) {
         companion object {
-            fun of(n: IncomingNotice, kind: Kind, amount: Long): NoticeIds {
+            fun of(n: IncomingNotice, candidate: ParsedCandidate): NoticeIds {
                 val slot = n.key?.let { NoticeLedger.sha(n.packageName, it) }
-                val stamp = if (n.whenMillis > 0) n.whenMillis else n.postedAtMillis
+                val stamp = if (n.whenMillis > 0 && slot != null) n.whenMillis else n.postedAtMillis
                 val content = NoticeLedger.sha(n.packageName, NoticeLedger.contentOf(n.title, n.text))
-                return NoticeIds(slot?.let { NoticeLedger.sha(it, stamp, content) }, slot, NoticeLedger.sha(kind.name, amount))
+                return NoticeIds(NoticeLedger.sha(slot ?: n.packageName, stamp, content),
+                    slot, NoticeLedger.sha(candidate.kind.name, candidate.amountClp), stamp)
             }
         }
     }
 
-    private fun remember(ids: NoticeIds, n: IncomingNotice, draftId: String) {
-        val id = ids.identity ?: return
+    private fun remember(ids: NoticeIds, draftId: String) {
         try {
-            ledger?.add(NoticeLedger.Entry(id, ids.slot.orEmpty(), ids.money, n.whenMillis, draftId, clock()))
+            ledger?.add(NoticeLedger.Entry(ids.identity, ids.slot.orEmpty(), ids.money, ids.stamp, draftId, clock()))
         } catch (e: Exception) {
             health.recordFailure("LedgerFailed", clock())
         }
     }
 
-    /**
-     * La app actualizo el MISMO aviso (misma clave de Android y mismo monto, a menos de 10 min): si trae el mismo `when` es la misma
-     * notificacion; si el borrador anterior no tenia comercio y este si, es el detalle que faltaba. Se completa el borrador (si aun
-     * espera a la persona) en vez de crear otro. Un comercio distinto, otro monto u otro `when` con texto igual son avisos nuevos.
-     */
-    private fun sameNoticeUpdated(ids: NoticeIds, n: IncomingNotice, c: cl.nido.parser.ParsedCandidate, orphan: Boolean, now: Long): Boolean {
+    /** Solo se enriquece una actualización identificable del mismo aviso, con el mismo titular y datos compatibles. */
+    private fun sameNoticeUpdated(ids: NoticeIds, n: IncomingNotice, c: ParsedCandidate, owner: String?, orphan: Boolean, now: Long): Boolean {
         val slot = ids.slot ?: return false
+        if (n.whenMillis <= 0) return false
         val prev = ledger?.lastInSlot(slot, ids.money, now - SLOT_UPDATE_WINDOW_MILLIS) ?: return false
-        val old = repository.list().firstOrNull { it.id == prev.draftId }
-        val sameWhen = n.whenMillis > 0 && prev.whenMillis == n.whenMillis
-        val oldBlank = old != null && old.candidate.merchant.isNullOrBlank() && !c.merchant.isNullOrBlank()
-        if (!sameWhen && !oldBlank) return false
-        if (old != null) {
-            val om = old.candidate.merchant
-            if (!om.isNullOrBlank() && !c.merchant.isNullOrBlank() && !om.equals(c.merchant, ignoreCase = true)) return false
-            if (old.status == DraftStatus.PENDING) {
-                val merged = old.candidate.copy(
-                    merchant = om?.takeIf { it.isNotBlank() } ?: c.merchant,
-                    confidence = if (om.isNullOrBlank() && !c.merchant.isNullOrBlank()) c.confidence else old.candidate.confidence,
-                    installment = old.candidate.installment ?: c.installment,
-                    account = old.candidate.account ?: c.account,
-                    installmentPlan = old.candidate.installmentPlan ?: c.installmentPlan,
-                )
-                if (merged != old.candidate && repository.update(old.id) { it.copy(candidate = merged) }) {
-                    recent.firstOrNull { it.draftId == old.id }?.blankMerchant = merged.merchant.isNullOrBlank()
-                    if (!orphan) repository.list().firstOrNull { it.id == old.id }?.let(notifier::show)
-                }
-            }
+        if (prev.whenMillis != ids.stamp) return false
+        var same = false
+        var changed: Draft? = null
+        val persisted = repository.update(prev.draftId) { draft ->
+            val old = draft.candidate
+            val merchant = old.merchant
+            val fillsMerchant = merchant.isNullOrBlank() && !c.merchant.isNullOrBlank()
+            if (draft.ownerKey != owner || old.kind != c.kind || old.amountClp != c.amountClp ||
+                !fillsMerchant || (old.account != null && c.account != null && old.account != c.account) ||
+                (old.installmentPlan != null && c.installmentPlan != null && old.installmentPlan != c.installmentPlan) ||
+                (old.installment != null && c.installment != null && old.installment != c.installment)) return@update draft
+            same = true
+            if (draft.status != DraftStatus.PENDING) draft
+            else draft.copy(candidate = completeFromMirror(old, c)).also { changed = it }
         }
-        remember(ids, n, prev.draftId)
+        if (!same || !persisted) return false
+        if (!orphan) changed?.let(notifier::show)
+        remember(ids, prev.draftId)
         return true
     }
 
@@ -404,13 +370,11 @@ class CaptureProcessor(
         return repository.add(draft)
     }
 
-    private fun dedupeKey(kind: Kind, amountClp: Long, merchant: String?) = "${kind.name}|$amountClp|${merchant?.lowercase().orEmpty()}"
+    private fun dedupeKey(kind: Kind, amountClp: Long, merchant: String?) = "${kind.name}|$amountClp|${MerchantKey.of(merchant.orEmpty())}"
 
     companion object {
         const val DEDUPE_WINDOW_MILLIS = 2L * 60 * 1000
         private const val FOREIGN_MAX_AGE_MILLIS = 30L * 24 * 60 * 60 * 1000
-        private const val SAME_NOTICE_WINDOW_MILLIS = 45_000L
-        private const val REFINE_WINDOW_MILLIS = 30_000L
         private const val SLOT_UPDATE_WINDOW_MILLIS = 10L * 60 * 1000
         private const val MAX_RECENT = 200
         /** Rotulo del ingreso guardado solo; igual que INCOME_SOURCE de web/src/lib/movements.ts. */

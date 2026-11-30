@@ -66,7 +66,7 @@ class DiagnosticsTest {
         assertEquals(listOf(DiagReason.NOT_AN_EXPENSE), reasons().reversed())
         val proc = p(); now += 100_000
         proc.process(bank, null, "Compra por \$4.500 en Cafe Demo Norte", now)
-        proc.process(bank, null, "Compra por \$4.500 en Cafe Demo Norte", now + 1_000)
+        proc.process(bank, null, "Compra por \$4.500 en Cafe Demo Norte", now)
         assertTrue(reasons().contains(DiagReason.DUPLICATE))
         ownerNow = null; now += 200_000
         p().process(bank, null, "Compra por \$7.000 en Tienda Uno", now)

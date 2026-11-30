@@ -186,3 +186,148 @@ describe('flush', () => {
     expect(calls).toBe(1)
   })
 })
+
+const firstId = '3f2b8c1e-0000-4000-8000-0000000000aa'
+const secondId = '3f2b8c1e-0000-4000-8000-0000000000bb'
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+describe('persistencia y concurrencia', () => {
+  it('serializa dos altas durante la primera lectura y recupera ambas al reabrir', async () => {
+    const reading = deferred<void>()
+    let persisted: QueueItem[] = []
+    let reads = 0
+    const store: QueueStore = {
+      load: async () => { reads++; await reading.promise; return structuredClone(persisted) },
+      save: async (items) => { persisted = structuredClone(items) },
+    }
+    const options = { store, send: async () => ok }
+    const queue = createOfflineQueue(options)
+    const first = queue.enqueue({ ...draft(100), id: firstId }, 1)
+    const second = queue.enqueue({ ...draft(200), id: secondId }, 2)
+    reading.resolve()
+    expect(await Promise.all([first, second])).toEqual([{ ok: true, id: firstId }, { ok: true, id: secondId }])
+    expect(reads).toBe(1)
+    const reopened = createOfflineQueue(options)
+    expect((await reopened.pending()).map((item) => item.id)).toEqual([firstId, secondId])
+  })
+
+  it('persiste otro gasto mientras espera HTTP y lo incluye en el mismo envío', async () => {
+    const firstResponse = deferred<WriteResult>()
+    const secondResponse = deferred<WriteResult>()
+    const firstStarted = deferred<void>()
+    const secondStarted = deferred<void>()
+    let persisted: QueueItem[] = []
+    const queue = createOfflineQueue({
+      store: { load: async () => [], save: async (items) => { persisted = structuredClone(items) } },
+      send: async ({ id }) => {
+        if (id === firstId) {
+          firstStarted.resolve()
+          return firstResponse.promise
+        }
+        secondStarted.resolve()
+        return secondResponse.promise
+      },
+    })
+    await queue.enqueue({ ...draft(100), id: firstId }, 1)
+    const flush = queue.flush()
+    await firstStarted.promise
+    await queue.enqueue({ ...draft(200), id: secondId }, 2)
+    firstResponse.resolve(ok)
+    await secondStarted.promise
+    expect(persisted.map((item) => item.id)).toEqual([secondId])
+    secondResponse.resolve(ok)
+    expect((await flush).sent).toEqual([firstId, secondId])
+    expect(persisted).toEqual([])
+  })
+
+  it('vuelve a escribir el mismo UUID cuando la primera escritura falla', async () => {
+    let written: QueueItem[] = []
+    let writes = 0
+    const queue = createOfflineQueue({
+      store: {
+        load: async () => [],
+        async save(items) {
+          if (++writes === 1) throw new Error('disco lleno')
+          written = structuredClone(items)
+        },
+      },
+      send: async () => ok,
+    })
+    const payload = { ...draft(100), id: firstId }
+    await expect(queue.enqueue(payload, 1)).rejects.toMatchObject({ phase: 'write' })
+    expect(await queue.pending()).toEqual([])
+    expect(await queue.enqueue(payload, 2)).toEqual({ ok: true, id: firstId })
+    expect(written.map((item) => item.id)).toEqual([firstId])
+    expect(writes).toBe(2)
+  })
+
+  it('no escribe tras una lectura ilegible y conserva las entradas cuando se recupera', async () => {
+    const prior = { id: firstId, payload: draft(100), createdAt: 1, attempts: 0, status: 'pending' as const }
+    let reads = 0
+    const writes: QueueItem[][] = []
+    const queue = createOfflineQueue({
+      store: {
+        async load() {
+          if (++reads === 1) throw new Error('lectura ilegible')
+          return [prior]
+        },
+        save: async (items) => { writes.push(structuredClone(items)) },
+      },
+      send: async () => ok,
+    })
+    const payload = { ...draft(200), id: secondId }
+    await expect(queue.enqueue(payload, 2)).rejects.toMatchObject({ phase: 'read' })
+    expect(writes).toEqual([])
+    expect((await queue.enqueue(payload, 2)).ok).toBe(true)
+    expect(writes[0]?.map((item) => item.id)).toEqual([firstId, secondId])
+  })
+
+  it('rechaza un UUID inválido o reutilizado con otros datos', async () => {
+    const { queue } = setup(() => ok)
+    expect(await queue.enqueue({ ...draft(100), id: 'inválido' }, 1)).toEqual({ ok: false, reason: 'invalid-id' })
+    await queue.enqueue({ ...draft(100), id: firstId }, 1)
+    expect(await queue.enqueue({ ...draft(200), id: firstId }, 2)).toEqual({ ok: false, reason: 'different-payload' })
+    expect((await queue.pending()).map((item) => item.payload.amount)).toEqual([100])
+  })
+
+  it.each(['respuesta perdida', 'limpieza fallida'])('reenvía tras %s con el UUID y monto originales', async (failure) => {
+    let persisted: QueueItem[] = []
+    let blockRemoval = failure === 'limpieza fallida'
+    const saved = new Map<string, number>()
+    const attempts: string[] = []
+    const options = {
+      store: {
+        load: async () => structuredClone(persisted),
+        async save(items: QueueItem[]) {
+          if (items.length === 0 && blockRemoval) {
+            blockRemoval = false
+            throw new Error('no se pudo retirar el pendiente')
+          }
+          persisted = structuredClone(items)
+        },
+      },
+      async send({ id, payload }: { id: string; payload: ExpenseDraft }) {
+        attempts.push(id)
+        if (saved.has(id)) return dup
+        saved.set(id, payload.amount)
+        return failure === 'respuesta perdida' ? network : ok
+      },
+    }
+    const queue = createOfflineQueue(options)
+    await queue.enqueue({ ...draft(100), id: firstId }, 1)
+    if (blockRemoval) await expect(queue.flush()).rejects.toMatchObject({ phase: 'write' })
+    else expect((await queue.flush()).remaining).toBe(1)
+
+    const reopened = createOfflineQueue(options)
+    expect((await reopened.pending()).map((item) => item.id)).toEqual([firstId])
+    expect((await reopened.flush()).sent).toEqual([firstId])
+    expect(attempts).toEqual([firstId, firstId])
+    expect([...saved]).toEqual([[firstId, 100]])
+    expect(await reopened.pending()).toEqual([])
+  })
+})

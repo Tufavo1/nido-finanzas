@@ -1,3 +1,5 @@
+import { forecastGap } from './cashForecast'
+import type { CashForecast } from './cashForecast'
 import { plural } from './plural'
 import type { Debt, DebtPayment } from './data'
 import type { Cushion } from './numbers'
@@ -29,6 +31,7 @@ export interface Plan {
 
 export interface PlanInput {
   now?: Date
+  forecast?: CashForecast | null
   /** Lo que quedaría a fin de mes; null sin sueldo */
   endOfMonth: number | null
   variableDaily: number
@@ -56,20 +59,20 @@ export function buildPlan(input: PlanInput): Plan | null {
 
   // ---------- Falta plata: cómo cuadrar el mes ----------
   if (left < 0) {
-    const gap = -left
+    const { deficit: gap, possibleSavings, remainingGap } = input.forecast ?? forecastGap(left, input.variableDaily * daysLeft)
     const steps: PlanStep[] = []
-    if (daysLeft > 0 && input.variableDaily > 0) {
-      const target = Math.max(0, Math.floor(input.variableDaily - gap / daysLeft))
+    if (daysLeft > 0 && possibleSavings > 0 && input.variableDaily > 0) {
+      const target = Math.max(0, Math.floor(input.variableDaily - Math.min(gap, possibleSavings) / daysLeft))
       steps.push({
         key: 'ritmo',
         title: target > 0 ? `Baja tu gasto diario de ${money(Math.round(input.variableDaily))} a ${money(target)}` : 'Frena el gasto variable lo que queda del mes',
-        amount: Math.round(gap),
-        why: target > 0 ? `Con ${plural(daysLeft, 'día', 'días')} por delante, eso cubre los ${money(Math.round(gap))} que faltan.` : `Aun sin gastar nada más, faltarían ${money(Math.round(gap))}: toca ver ingresos extra o postergar pagos.`,
+        amount: Math.min(gap, possibleSavings),
+        why: remainingGap === 0 ? `Con ${plural(daysLeft, 'día', 'días')} por delante, ese ahorro cubre los ${money(gap)} que faltan.` : `Con este recorte aún faltarían ${money(remainingGap)}.`,
         tab: 'home',
       })
     }
     // Recortes: las categorías de gustos donde más se ha gastado, un 30 % de lo que sigue a ese ritmo
-    const wants = input.categories.filter((c) => !isNeed(c.name) && c.amount > 0).sort((a, b) => b.amount - a.amount).slice(0, 2)
+    const wants = (input.forecast ? [] : input.categories).filter((c) => !isNeed(c.name) && c.amount > 0).sort((a, b) => b.amount - a.amount).slice(0, 2)
     const elapsed = Math.max(now.getDate(), 1)
     for (const c of wants) {
       const rest = (c.amount / elapsed) * daysLeft

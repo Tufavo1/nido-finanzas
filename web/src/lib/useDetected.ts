@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Dinovance
+import { captureLearningKey, readCaptureLearning, rememberCaptureCategory } from './captureLearning'
 import { enqueueNative } from './nativeSerial'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Household } from '../App'
@@ -10,14 +11,15 @@ import type { HouseholdData } from './data'
 import { money } from './format'
 import { draftExpenseId } from './draftExpenseId'
 import { newId } from './idempotency'
-import { draftCategoryId, expenseRow, planDrafts, withoutSavedDrafts } from './inbox'
+import { draftCategoryId, planDrafts, withoutSavedDrafts } from './inbox'
 import { ContigoNative, isNativeApp, ownerKeyOf, parseAutoSaved, parseSyncNowResult, pendingToSendCount, readDrafts, readRecentApps } from './nativeBridge'
 import type { AutoSavedItem, NativeDraft, SyncNowResult } from './nativeBridge'
-import type { OfflineQueue } from './offlineQueue'
+import { sameExpenseDraft } from './offlineQueue'
+import type { ExpenseQueue } from './useExpenseQueue'
 import { syncNeedsSignIn } from './bankAuto'
 import { sendNowNotice, stillUnsent, syncResultNotice, unsentCount, unsentDrafts } from './draftFlags'
-import { enqueueWithNotice } from './queueNotice'
-import { deleteExpense, insertExpenseRow } from './saveExpense'
+import { saveOrQueueExpense } from './queueNotice'
+import { deleteExpense } from './saveExpense'
 import { debtPaymentRow, incomeRow, newDebtRow, saveMovement } from './movements'
 import { deleteIncomeRow, insertDebtPaymentRow, insertDebtRow, insertIncomeRow } from './saveMovement'
 import { useAppResume } from './useAppResume'
@@ -31,7 +33,7 @@ interface Args {
   hh: Household
   data: HouseholdData
   config: CaptureConfig
-  queue: OfflineQueue
+  queue: ExpenseQueue
   notify: Notify
 }
 
@@ -43,6 +45,7 @@ export function useDetected({ hh, data, config, queue, notify }: Args) {
   const native = isNativeApp()
   const [drafts, setDrafts] = useState<NativeDraft[] | null>(native ? null : [])
   const [failed, setFailed] = useState(false)
+  const [captureIds, setCaptureIds] = useState<readonly string[]>([])
   const [autoSaved, setAutoSaved] = useState<AutoSavedItem[]>([])
   const [pending, setPending] = useState<number | null>(null)
   const [appNames, setAppNames] = useState<ReadonlyMap<string, string>>(new Map())
@@ -50,8 +53,26 @@ export function useDetected({ hh, data, config, queue, notify }: Args) {
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
   const [stuck, setStuck] = useState<ReadonlySet<string>>(new Set())
   const inflight = useRef(new Set<string>())
+  const savingExpenses = useRef(new Set<string>())
+  const attemptedExpenses = useRef(new Map<string, ExpenseDraft>())
 
-  const history = useMemo(() => [...data.expenses, ...data.prevExpenses], [data.expenses, data.prevExpenses])
+  const learningKey = captureLearningKey(hh.me.user_id, hh.household.id)
+  const [learningRevision, setLearningRevision] = useState(0)
+  const history = useMemo(() => [
+    ...readCaptureLearning(localStorage, learningKey),
+    ...[...data.expenses, ...data.prevExpenses].filter((expense) => expense.created_by === hh.me.user_id),
+  ], [data.expenses, data.prevExpenses, hh.me.user_id, learningKey, learningRevision])
+
+  function rememberCategory(merchant: string, categoryId: string) {
+    if (!queue.isActive()) return
+    try {
+      rememberCaptureCategory(localStorage, learningKey, merchant, categoryId)
+      setLearningRevision((revision) => revision + 1)
+    } catch (e) {
+      logError(e, 'useDetected')
+      notify('El gasto quedó registrado para envío, pero no pudimos recordar su categoría.', 'warn')
+    }
+  }
   const ctx = useMemo(() => ({ categories: data.categories, history }), [data.categories, history])
 
   const load = useCallback(async () => {
@@ -59,8 +80,12 @@ export function useDetected({ hh, data, config, queue, notify }: Args) {
     try {
       // Sin dueño el teléfono no captura y no entrega borradores: se fija antes de leer (usuario + hogar activo)
       const ownerKey = ownerKeyOf(hh.me.user_id, hh.household.id)
-      await enqueueNative(() => ContigoNative.setActiveOwner({ ownerKey }))
+      await enqueueNative(async () => {
+        if (queue.isActive()) await ContigoNative.setActiveOwner({ ownerKey })
+      })
+      if (!queue.isActive()) return
       const [list, toSend] = await Promise.all([readDrafts(ContigoNative), pendingToSendCount(ContigoNative)])
+      if (!queue.isActive()) return
       setDrafts(list)
       setPending(toSend)
       setAutoSaved(parseAutoSaved(await ContigoNative.listAutoSaved()))
@@ -74,7 +99,7 @@ export function useDetected({ hh, data, config, queue, notify }: Args) {
       setFailed(true)
       setDrafts((prev) => prev ?? [])
     }
-  }, [native, hh.me.user_id, hh.household.id])
+  }, [native, hh.me.user_id, hh.household.id, queue])
 
   // Relectura de los avisos ya presentes en el teléfono: sin esperar, en silencio; si hay algo nuevo, refresca la bandeja
   useEffect(() => (native ? onRescanned(() => void load()) : undefined), [native, load])
@@ -116,23 +141,42 @@ export function useDetected({ hh, data, config, queue, notify }: Args) {
   /** Guarda el gasto. Sin red lo deja en la cola; un rechazo de la base lanza el error para que la pantalla lo muestre. */
   const save = useCallback(
     async (form: ExpenseDraft, nativeId?: string) => {
-      // El id sale del borrador: sobrevive a un reinicio y reenviar nunca duplica el gasto
       const id = nativeId ? draftExpenseId(nativeId) : newId()
-      const r = await insertExpenseRow(expenseRow(hh.household.id, id, form, hh.me.user_id))
-      if (r.ok) {
-        notify(`Gasto guardado\n**${money(form.amount)}** en ${form.note || 'tus gastos'}.`, 'success', { label: 'Deshacer', durationMs: UNDO_MS, onAction: () => void undo(id) })
-        await data.refresh()
-      } else if (!(r.transient && (await enqueueWithNotice(queue, { ...form, id }, notify)))) {
-        throw new Error('No se pudo guardar el gasto')
+      if (savingExpenses.current.has(id)) throw new Error('El gasto ya se está guardando')
+      const previous = attemptedExpenses.current.get(id)
+      if (previous && !sameExpenseDraft(previous, form)) {
+        throw new Error('Reintenta el gasto con los datos del primer envío')
       }
-      if (nativeId) {
-        try {
-          await ContigoNative.removeDraft({ id: nativeId })
-        } catch (e) {
-          // El gasto ya está guardado; si el borrador queda, el mismo id evita duplicarlo
-          logError(e, 'useDetected')
+      savingExpenses.current.add(id)
+      if (nativeId) attemptedExpenses.current.set(id, { ...form })
+      try {
+        const result = await saveOrQueueExpense(queue, hh.household.id, hh.me.user_id, { ...form, id }, notify, nativeId !== undefined, nativeId)
+        if (!queue.isActive()) throw new Error('La sesión cambió')
+        if (result === 'rejected' && !previous) attemptedExpenses.current.delete(id)
+        if (result !== 'saved' && result !== 'queued') throw new Error('No se pudo guardar el gasto')
+        attemptedExpenses.current.delete(id)
+        if (nativeId) setCaptureIds((ids) => [id, ...ids.filter((entry) => entry !== id)].slice(0, 20))
+        if (result === 'saved') {
+          notify(`Gasto guardado\n**${money(form.amount)}** en ${form.note || 'tus gastos'}.`, 'success', { label: 'Deshacer', durationMs: UNDO_MS, onAction: () => void undo(id) })
         }
-        await load()
+        if (nativeId) {
+          setStuck((old) => {
+            if (!old.has(nativeId)) return old
+            const next = new Set(old)
+            next.delete(nativeId)
+            return next
+          })
+          await enqueueNative(async () => {
+            if (queue.isActive()) await ContigoNative.removeDraft({ id: nativeId })
+          }).catch((e: unknown) => logError(e, 'useDetected'))
+          if (queue.isActive()) await load()
+        }
+        if (result === 'saved' && queue.isActive()) await data.refresh()
+      } catch (error) {
+        if (nativeId && queue.isActive()) setStuck((old) => new Set([...old, nativeId]))
+        throw error
+      } finally {
+        savingExpenses.current.delete(id)
       }
     },
     [hh.household.id, hh.me.user_id, data, notify, queue, undo, load],
@@ -267,30 +311,42 @@ export function useDetected({ hh, data, config, queue, notify }: Args) {
   // Guardado automático de lo que ya está confirmado o cumple las reglas del modo automático
   useEffect(() => {
     if (!drafts || !data.ready) return
-    const skip = new Set([...inflight.current, ...stuck])
+    const skip = new Set([...inflight.current, ...stuck, ...drafts.filter((d) => queue.isRetired(draftExpenseId(d.id))).map((d) => d.id)])
     for (const d of planDrafts(drafts, config, ctx, skip).auto) {
       inflight.current.add(d.id)
       const form = { ...candidateToDraft(d, { paidBy: hh.me.user_id, shared: config.autoShared, categories: ctx.categories, history: ctx.history }), category_id: draftCategoryId(d, ctx.categories, ctx.history) }
       void save(form, d.id)
         .catch((e: unknown) => {
+          if (!queue.isActive()) return
           logError(e, 'useDetected')
           setStuck((prev) => new Set(prev).add(d.id))
           notify('No se pudo guardar un gasto detectado\nLo dejé en tu bandeja para que lo revises.', 'warn')
         })
         .finally(() => inflight.current.delete(d.id))
     }
-  }, [drafts, data.ready, config, ctx, hh.me.user_id, save, notify, stuck])
+  }, [drafts, data.ready, config, ctx, hh.me.user_id, save, notify, stuck, queue])
 
   // En la bandeja: lo que se guardará solo no aparece (salvo que haya fallado)
   const autoIds = new Set((drafts ? planDrafts(drafts, config, ctx, new Set()).auto : []).map((d) => d.id))
-  const savedIds = new Set(history.map((e) => e.id))
+  const savedIds = new Set([...data.expenses, ...data.prevExpenses].map((e) => e.id))
   // Mientras un gasto guardado solo sigue sincronizando, el teléfono aún puede traer su borrador: no se muestra dos veces
   const waiting = withoutSavedDrafts(
     (drafts ?? []).filter((d) => stuck.has(d.id) || !autoIds.has(d.id)),
     autoSaved,
     savedIds,
   )
+  for (const d of drafts ?? []) {
+    if (stuck.has(d.id) && attemptedExpenses.current.has(draftExpenseId(d.id)) && !waiting.some((entry) => entry.id === d.id)) waiting.push(d)
+  }
+  const nativeLogIds = new Set(autoSaved.map((item) => item.id))
+  const captured = new Map([...data.expenses, ...data.prevExpenses]
+    .filter((expense) => expense.created_by === hh.me.user_id)
+    .map((expense) => [expense.id, expense]))
+  const savedCaptures = captureIds.flatMap((id) => {
+    const expense = captured.get(id)
+    return expense && !nativeLogIds.has(id) ? [expense] : []
+  })
   const localUnsent = unsentDrafts(waiting)
   const unsent = { count: unsentCount(pending, localUnsent.length) }
-  return { drafts: drafts === null ? null : waiting, unsent, appNames, autoSaved, undoAuto, kept, keepBoth, sendNow, failed, openId, clearOpen, save, saveIncome, saveDebtPayment, saveDebtPaymentNew, ignore, discardPriorCharge, reload: load, ctx }
+  return { savedCaptures, needsReview: stuck, rememberCategory, drafts: drafts === null ? null : waiting, unsent, appNames, autoSaved, undoAuto, kept, keepBoth, sendNow, failed, openId, clearOpen, save, saveIncome, saveDebtPayment, saveDebtPaymentNew, ignore, discardPriorCharge, reload: load, ctx }
 }

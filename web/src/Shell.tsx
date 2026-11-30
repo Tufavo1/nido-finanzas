@@ -1,3 +1,4 @@
+import { buildCashForecast } from './lib/cashForecast'
 import { detectedLabel } from './lib/plural'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Household } from './App'
@@ -7,6 +8,7 @@ import ErrorPage from './components/ErrorPage'
 import StatePage from './components/StatePage'
 import ConfirmExpense from './components/ConfirmExpense'
 import ConfirmLeave from './components/ConfirmLeave'
+import PendingExpenses from './components/PendingExpenses'
 import DetectedInbox from './components/DetectedInbox'
 import UnsentBanner from './components/UnsentBanner'
 import { candidateToDraft } from './lib/candidates'
@@ -23,7 +25,10 @@ import { useDeepLink } from './lib/useDeepLink'
 import { useAutoSync } from './lib/useAutoSync'
 import { useDetected } from './lib/useDetected'
 import { installmentInfo } from './lib/installments'
-import { useExpenseQueue } from './lib/useExpenseQueue'
+import { useBrowserLeaveWarning } from './lib/browserLeave'
+import { isDirty } from './lib/dirtyForms'
+import { WEB_QUEUE_NOTICE } from './lib/queuePresentation'
+import { useExpenseQueue, useExpenseQueueView } from './lib/useExpenseQueue'
 import { errorScreen } from './lib/screenState'
 import { bodyGate } from './lib/shellGate'
 import { supabase } from './lib/supabase'
@@ -125,6 +130,34 @@ export default function Shell({ hh, reload }: { hh: Household; reload: () => Pro
   // Captura de gastos: cola sin conexión, bandeja de detectados y enlace nido://gasto (una sola vía)
   const { config: capture, save: saveCapture } = useCaptureConfig()
   const queue = useExpenseQueue(hh.household.id, hh.me.user_id, data.refresh, setToast)
+  const queueView = useExpenseQueueView(queue)
+  const web = !isNativeApp()
+  const hasPending = queueView.items.length > 0 || queueView.sendingId !== null
+  useBrowserLeaveWarning(web, hasPending, queue)
+  const [leave, setLeave] = useState<{ run: () => void; message?: string; session: boolean } | null>(null)
+
+  const requestLeave = useCallback((run: () => void, session = false, allowPending = false) => {
+    const dirty = isDirty()
+    const current = queue.getView()
+    const waiting = web && !allowPending && (current.items.length > 0 || current.sendingId !== null)
+    if (!dirty && !waiting) {
+      run()
+      return
+    }
+    const waitingMessage = session
+      ? 'Al cerrar sesión se quitarán los gastos que siguen pendientes en esta pestaña.'
+      : 'Tus gastos pendientes seguirán en esta pestaña. Puedes volver a Pendientes para revisarlos.'
+    const message = waiting ? (dirty ? `Los cambios del formulario se perderán. ${waitingMessage}` : waitingMessage) : undefined
+    setLeave({ run, message, session })
+  }, [queue, web])
+
+  const navigate = useCallback((next: Tab, prepare?: () => void) => {
+    if (tab === next) return
+    requestLeave(() => {
+      prepare?.()
+      setTab(next)
+    }, false, next === 'inbox')
+  }, [tab, requestLeave])
   const detected = useDetected({ hh, data, config: capture, queue, notify: setToast })
   // App Android: busca versión nueva al abrir y al volver a primer plano (máx. 1 vez cada 6 h; sin molestar durante el arranque)
   useEffect(() => {
@@ -167,8 +200,8 @@ export default function Shell({ hh, reload }: { hh: Household; reload: () => Pro
   }, [clearOpen])
   // «Atrás» en Confirmar gasto vuelve a la pantalla anterior; el borrador sigue en la bandeja (CA-11-4)
   const reviewing = review !== null
-  useEffect(() => (reviewing ? registerOverlay(closeReview) : undefined), [reviewing, closeReview])
-  const [leaveTo, setLeaveTo] = useState<string | null>(null)
+  const askCloseReview = useCallback(() => requestLeave(closeReview, false, true), [requestLeave, closeReview])
+  useEffect(() => (reviewing ? registerOverlay(askCloseReview) : undefined), [reviewing, askCloseReview])
   // Guías: la de bienvenida sale sola la primera vez; la de novedades solo si tú la activas en lib/tour.ts. Ambas se abren desde Ajustes.
   const [tour, setTour] = useState<'welcome' | 'news' | null>(() =>
     !tourSeen(hh.me.user_id) ? 'welcome' : ANNOUNCE_NEWS && !newsSeen(hh.me.user_id) ? 'news' : null,
@@ -208,19 +241,25 @@ export default function Shell({ hh, reload }: { hh: Household; reload: () => Pro
   }, [data.ready, tab])
 
   // Botón atrás de Android: cierra la ventana abierta, vuelve de pestaña o minimiza desde Inicio
-  useBackButton(tab, (t) => setTab(t as Tab), setLeaveTo)
+  useBackButton(tab, (t) => navigate(t as Tab), (t) => navigate(t as Tab))
   const pull = usePullToRefresh(() => data.refresh(), data.ready && !locked)
 
   const now = new Date()
   const isCurrent = ym.y === now.getFullYear() && ym.m === now.getMonth()
   const month = new Date(ym.y, ym.m, 1)
+  const forecast = isCurrent ? buildCashForecast(data, hh.me.user_id, splitOf(hh.members), now,
+    hasPending || detected.unsent.count > 0 || !!detected.drafts?.length,
+    !queueView.loaded || queueView.unreadable || (!web && (detected.drafts === null || detected.failed))) : null
 
   // Finanzas se abre en la pestaña que pide el aviso (la clave reinicia la pantalla)
   const [moneyNav, setMoneyNav] = useState<{ section: MoneySection; n: number }>({ section: 'analysis', n: 0 })
   const goTo = useCallback((t: AlertTab, section?: MoneySection) => {
-    if (t === 'money') setMoneyNav((v) => ({ section: section ?? 'analysis', n: v.n + 1 }))
-    setTab(t)
-  }, [])
+    const prepare = () => {
+      if (t === 'money') setMoneyNav((v) => ({ section: section ?? 'analysis', n: v.n + 1 }))
+    }
+    if (t === tab) prepare()
+    else navigate(t, prepare)
+  }, [navigate, tab])
 
   function shiftMonth(delta: number) {
     if (delta > 0 && isCurrent) return
@@ -275,31 +314,41 @@ export default function Shell({ hh, reload }: { hh: Household; reload: () => Pro
         installment={review.installment}
         categories={data.categories}
         members={hh.members}
-        onConfirm={async (f) => {
+        ambiguousAmount={reviewDraft?.ambiguousAmount}
+        merchant={reviewDraft?.merchant}
+        cards={payableDebts(data.debts.filter((debt) => debt.kind === 'tarjeta'), hh.me.user_id)}
+        onConfirm={async (f, remember) => {
           await detected.save(f, review.nativeId)
+          if (!queue.isActive()) return
+          if (remember && reviewDraft?.merchant && f.category_id) detected.rememberCategory(reviewDraft.merchant, f.category_id)
           closeReview()
         }}
-        onDiscard={closeReview}
+        onDiscard={askCloseReview}
       />
     )
   } else if (tab === 'inbox') {
     body = (
       <DetectedInbox
+        pendingSection={<PendingExpenses key={hh.me.user_id} queue={queue} view={queueView} web={web}
+          fields={{ categories: data.categories, members: hh.members, meId: hh.me.user_id,
+            cards: payableDebts(data.debts.filter((debt) => debt.kind === 'tarjeta'), hh.me.user_id) }} />}
         drafts={detected.drafts}
         failed={detected.failed}
+        needsReview={detected.needsReview}
         categories={data.categories}
         history={detected.ctx.history}
         onReview={(d) => setReviewId(d.id)}
-        onSaveWith={(d, categoryId) =>
-          detected.save(d.kind === 'DEBT_PAYMENT' || d.kind === 'TRANSFER_OUT' ? movementExpenseDraft(d, draftOpts, categoryId) : { ...candidateToDraft(d, draftOpts), category_id: categoryId }, d.id)
+        onSaveWith={(d, categoryId, shared) =>
+          detected.save(movementExpenseDraft(d, { ...draftOpts, shared }, categoryId), d.id)
         }
         onIgnore={(d) => void detected.ignore(d)}
         onPriorCharge={(d) => void detected.discardPriorCharge(d)}
         onRetry={() => void detected.reload()}
-        onSettings={() => setTab('security')}
+        onSettings={() => navigate('security')}
         kept={detected.kept}
         appNames={detected.appNames}
         autoSaved={detected.autoSaved}
+        savedCaptures={detected.savedCaptures}
         onUndoAuto={(id) => void detected.undoAuto(id)}
         onKeepBoth={detected.keepBoth}
         debts={payableDebts(data.debts, hh.me.user_id)}
@@ -323,45 +372,58 @@ export default function Shell({ hh, reload }: { hh: Household; reload: () => Pro
   } else if (tab === 'home') {
     body = (
       <Home
-        hh={hh} data={data} month={month} isCurrent={isCurrent} onMonth={shiftMonth} onGo={goTo} onSettings={() => setTab('security')}
+        hh={hh} data={data} month={month} forecast={forecast} isCurrent={isCurrent} onMonth={shiftMonth} onGo={goTo} onSettings={() => navigate('security')}
         onCategory={(id) => {
-          setExpCat(id)
-          setTab('expenses')
+          navigate('expenses', () => setExpCat(id))
         }}
         onProfile={() => {
-          setProfileOpen('account')
-          setTab('profile')
+          navigate('profile', () => setProfileOpen('account'))
         }}
         onToast={setToast}
         scope={scope}
         onScope={setScope}
         detected={detected.drafts?.length ?? 0}
-        onInbox={() => setTab('inbox')}
+        onInbox={() => navigate('inbox')}
       />
     )
   } else if (tab === 'expenses') {
-    body = <Expenses hh={hh} data={data} month={month} onToast={setToast} scope={scope} onScope={setScope} onRegister={() => setTab('add')} initialCategory={expCat} />
+    body = <Expenses hh={hh} data={data} month={month} onToast={setToast} scope={scope} onScope={setScope} onRegister={() => navigate('add')} initialCategory={expCat} />
   } else if (tab === 'add') {
     body = <Register hh={hh} data={data} onSaved={backToNow} onToast={setToast} queue={queue} scope={scope} />
   } else if (tab === 'money') {
-    body = <Money key={moneyNav.n} hh={hh} data={data} month={month} onToast={setToast} section={moneyNav.section} scope={scope} onScope={setScope} />
+    body = <Money key={moneyNav.n} hh={hh} data={data} month={month} forecast={forecast} onToast={setToast} section={moneyNav.section} scope={scope} onScope={setScope} />
   } else if (tab === 'goals') {
     body = <Goals hh={hh} data={data} onToast={setToast} scope={scope} onScope={setScope} />
   } else if (tab === 'profile') {
-    body = <Profile hh={hh} data={data} month={month} reload={reload} onToast={setToast} onGoSalary={() => goTo('money', 'salary')} onBack={() => setTab('security')} initialOpen={profileOpen} />
+    body = <Profile hh={hh} data={data} month={month} reload={reload} onToast={setToast} onGoSalary={() => goTo('money', 'salary')} onBack={() => navigate('security')} initialOpen={profileOpen} />
   } else if (tab === 'help') {
-    body = <Help onBack={() => setTab('security')} />
+    body = <Help onBack={() => navigate('security')} />
   } else if (isNativeApp()) {
     // Ajustes pensados para la APK: 6 grupos. La PWA sigue con Security, igual que siempre
-    body = <NativeSettings hh={hh} data={data} month={month} reload={reload} onToast={setToast} onHelp={() => setTab('help')} onGoSalary={() => goTo('money', 'salary')} capture={capture} onCapture={saveCapture} onCleared={() => void detected.reload()} onSendNow={detected.sendNow} />
+    body = <NativeSettings hh={hh} data={data} month={month} reload={reload} onToast={setToast} onHelp={() => navigate('help')} onGoSalary={() => goTo('money', 'salary')} capture={capture} onCapture={saveCapture} onCleared={() => void detected.reload()} onSendNow={detected.sendNow} />
   } else {
-    body = <Security hh={hh} reload={reload} onToast={setToast} onHelp={() => setTab('help')} capture={capture} onCapture={saveCapture} onCleared={() => void detected.reload()} onSendNow={detected.sendNow} onProfile={() => {
-      setProfileOpen('fin')
-      setTab('profile')
+    body = <Security onSignOut={(signOut) => requestLeave(() => void signOut(), true)} hh={hh} reload={reload} onToast={setToast} onHelp={() => navigate('help')} capture={capture} onCapture={saveCapture} onCleared={() => void detected.reload()} onSendNow={detected.sendNow} onProfile={() => {
+      navigate('profile', () => setProfileOpen('fin'))
     }} />
   }
 
-  if (locked) return <LockScreen onUnlock={unlock} />
+  const leaveDialog = leave && (
+    <ConfirmLeave
+      message={leave.message}
+      leavesSession={leave.session}
+      onStay={() => setLeave(null)}
+      onLeave={() => {
+        setLeave(null)
+        leave.run()
+      }}
+    />
+  )
+  if (locked) return (
+    <>
+      <LockScreen onUnlock={unlock} onSignOut={(signOut) => requestLeave(() => void signOut(), true)} />
+      {leaveDialog}
+    </>
+  )
 
   return (
     <div className="app">
@@ -377,6 +439,12 @@ export default function Shell({ hh, reload }: { hh: Household; reload: () => Pro
       </a>
       <OfflineBar />
       <UnsentBanner count={detected.unsent.count} onSend={detected.sendNow} />
+      {!locked && tab !== 'inbox' && (hasPending || queueView.unreadable) && (
+        <aside className="card stack tight">
+          {web && hasPending && <span className="muted small-text">{WEB_QUEUE_NOTICE}</span>}
+          <button type="button" className="btn ghost small" onClick={() => navigate('inbox')}>Ver gastos pendientes</button>
+        </aside>
+      )}
       <Suspense
         fallback={<SkeletonScreen />}
       >
@@ -389,10 +457,10 @@ export default function Shell({ hh, reload }: { hh: Household; reload: () => Pro
             type="button"
             className={t.key === 'add' ? 'tab add' : 'tab'}
             aria-current={tab === t.key ? 'page' : undefined}
-            onClick={() => {
+            onClick={() => navigate(t.key, () => {
               setExpCat(undefined)
-                        setTab(t.key)
-            }}
+              if (reviewing) closeReview()
+            })}
           >
             {t.key === 'add' ? (
               <span className="plus">
@@ -416,15 +484,7 @@ export default function Shell({ hh, reload }: { hh: Household; reload: () => Pro
           <Tour kind={tour} onClose={closeTour} />
         </Suspense>
       )}
-      {leaveTo !== null && (
-        <ConfirmLeave
-          onStay={() => setLeaveTo(null)}
-          onLeave={() => {
-            setTab(leaveTo as Tab)
-            setLeaveTo(null)
-          }}
-        />
-      )}
+      {leaveDialog}
       <InstallBanner onToast={setToast} />
       <UpdateBanner />
       <NativeUpdateSheet />

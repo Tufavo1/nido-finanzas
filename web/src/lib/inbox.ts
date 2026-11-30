@@ -2,7 +2,7 @@
 // Bandeja de gastos detectados: qué se guarda solo, qué se pregunta y cómo se arma la fila a guardar. Lógica pura.
 import { isGeneralCategory, pickDefaultCategory } from './autoCategory'
 import { decideCapture } from './candidates'
-import { suggestCategory } from './categorize'
+import { rememberedCategory, suggestCategory } from './categorize'
 import type { ExpenseDraft } from './candidates'
 import type { CaptureConfig } from './captureConfig'
 import { draftExpenseId } from './draftExpenseId'
@@ -29,6 +29,8 @@ export interface DraftPlan {
 export function draftCategoryId(d: NativeDraft, categories: Ctx['categories'], history: Ctx['history']): string | null {
   const merchant = d.merchant?.trim() ?? ''
   const suggested = merchant ? suggestCategory(merchant, categories, history) : null
+  const explicit = rememberedCategory(merchant, categories, history)
+  if (explicit) return explicit
   if (d.categoryId && categories.some((c) => c.id === d.categoryId)) {
     // Si el teléfono solo dejó la general, una palabra clave («farmacia» → Salud) la corrige
     return isGeneralCategory(d.categoryId, categories) && suggested ? suggested : d.categoryId
@@ -37,7 +39,7 @@ export function draftCategoryId(d: NativeDraft, categories: Ctx['categories'], h
 }
 
 /**
- * Un borrador ya confirmado en la notificación se guarda tal cual (también una compra en cuotas con el total conocido; nunca la que solo trae una cuota ni el cobro de una cuota anterior). Los demás solo se guardan solos en modo
+ * Un borrador normal ya confirmado en la notificación se guarda tal cual. Los demás solo se guardan solos en modo
  * automático y dentro de sus reglas (`decideCapture`); si vienen de un banco con el guardado automático apagado, nunca solos. Los abonos siempre se preguntan. `busy` evita guardar dos veces.
  */
 export function planDrafts(drafts: NativeDraft[], config: CaptureConfig, ctx: Ctx, busy: ReadonlySet<string>): DraftPlan {
@@ -45,14 +47,13 @@ export function planDrafts(drafts: NativeDraft[], config: CaptureConfig, ctx: Ct
   for (const d of drafts) {
     if (busy.has(d.id)) continue
     // Un confirmado (la persona ya tocó «Guardar») siempre tiene categoría: la suya, la aprendida o la general. Solo sin categorías en el hogar espera en la bandeja
-    // Una compra en cuotas solo se guarda sola si la persona ya la confirmó Y el aviso trae el total (el monto es el total).
-    // Sin total (solo una cuota) o el cobro de una cuota de una compra ya anotada: se anota por el total o se descarta
+    // Las compras en cuotas requieren elegir la tarjeta en la ficha.
     const cuotas = installmentCase(d)
-    const needsPerson = cuotas === 'NO_TOTAL' || cuotas === 'PRIOR_CHARGE'
+    const needsPerson = cuotas !== 'NONE' || d.ambiguousAmount || d.syncRejected || d.possibleDuplicate
     const confirmed = !needsPerson && d.status === 'CONFIRMED' && d.kind === 'EXPENSE' && draftCategoryId(d, ctx.categories, ctx.history) !== null
     // Con monto dudoso (compra y comisión), posible duplicado o aviso viejo reentregado decide la persona, aunque el modo automático esté encendido
     const unsure = cuotas !== 'NONE' || d.ambiguousAmount === true || d.possibleDuplicate === true || d.staleDate === true
-    const auto = confirmed || (d.status === 'PENDING' && !d.bankAutoOff && !unsure && decideCapture(d, config, ctx) === 'AUTO_SAVE')
+    const auto = confirmed || (d.status === 'PENDING' && !d.bankAutoOff && !d.syncRejected && !unsure && decideCapture(d, config, ctx) === 'AUTO_SAVE')
     plan[auto ? 'auto' : 'ask'].push(d)
   }
   return plan

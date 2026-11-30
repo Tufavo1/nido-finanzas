@@ -25,7 +25,7 @@ object MerchantKey {
 
 /**
  * Lo que la app le entrega al plugin para guardar gastos con la app cerrada: dueno, hogar, quien paga y las categorias que
- * la persona ya uso por comercio (clave exacta, o «w:primera palabra»). Sin categoria aprendida el gasto se pregunta.
+ * la persona ya uso por comercio (clave exacta). Sin categoria aprendida el gasto se pregunta.
  */
 data class AutoProfile(
     val ownerKey: String,
@@ -40,9 +40,7 @@ data class AutoProfile(
     fun categoryFor(merchant: String?): String? {
         val key = MerchantKey.of(merchant.orEmpty())
         if (key.isEmpty()) return null
-        categories[key]?.let { return it }
-        val first = key.substringBefore(' ')
-        return if (first.length >= 4) categories["w:$first"] else null
+        return categories[key]
     }
 
     fun toJson(): String = JSONObject()

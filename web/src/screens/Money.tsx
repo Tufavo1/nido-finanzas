@@ -1,3 +1,4 @@
+import type { CashForecast } from '../lib/cashForecast'
 import ScreenHelp from '../components/ScreenHelp'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
@@ -33,6 +34,7 @@ import PayChips from '../components/PayChips'
 import { logError } from '../lib/safeLog'
 
 interface Props {
+  forecast?: CashForecast | null
   hh: Household
   data: HouseholdData
   month: Date

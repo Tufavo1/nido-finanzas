@@ -4,7 +4,7 @@
 // Etiqueta ROJO = defecto que existe hoy. Datos sinteticos.
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { splitRecipients, bigSpendBody, BIG_SPEND_TITLE } from '../../../supabase/functions/notify/recipients'
+import { splitRecipients, NOTICE_BIG_SPEND, shouldNotifyExpense, BIG_SPEND_TITLE } from '../../../supabase/functions/notify/recipients'
 
 // ---- Telefono simulado: ejecuta las llamadas en el ORDEN en que la WebView las emite (el plugin las serializa) ----
 const native = vi.hoisted(() => {
@@ -93,10 +93,10 @@ describe('r3-6 privacidad del codigo nuevo', () => {
 
 describe('r3-5 notify: el aviso no filtra comercio ni texto bruto', () => {
   const idx = src('../../../supabase/functions/notify/index.ts')
-  it('el gasto se lee SIN nota ni comercio y el cuerpo solo usa monto y categoria', () => {
-    expect(idx).toMatch(/\.from\('expenses'\)\s*\.select\('amount, shared, category_id, created_by, created_at, notified_at'\)/)
-    expect(bigSpendBody('$60.000', 'Comida', true)).toBe('$60.000 en Comida')
-    expect(bigSpendBody('$60.000', 'Comida', false)).toBe('$60.000 en Comida (personal)')
+  it('lee el monto para el umbral y usa un mensaje genérico para gastos compartidos', () => {
+    expect(idx).toMatch(/\.from\('expenses'\)\s*\.select\('amount, shared, created_by, created_at, notified_at'\)/)
+    expect(NOTICE_BIG_SPEND.body).toBe('Revisa el detalle dentro de Contigo.')
+    expect(shouldNotifyExpense(false)).toBe(false)
     expect(idx).not.toMatch(/body = .*\bnote\b/)
   })
   it('quien registra el gasto nunca es destinatario (neq uid) y sale quien dejo el hogar', () => {

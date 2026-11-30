@@ -15,7 +15,6 @@ import cl.dinovance.contigo.security.SecureKeyValueStore
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -110,14 +109,17 @@ class LecturaSeguraTest {
     @Test
     fun `memoria cross-fuente y avisos vistos - un fallo pasajero no borra lo guardado`() {
         val purchases = PurchaseMemory(text("purchase-memory"))
-        purchases.add("cl.banco.demo", 12_990, NOW, "draft-1", NOW)
+        val bankEvidence = PurchaseMemory.Evidence("owner", "banco-falabella", listOf("merchant"), null, null, null, null)
+        val walletEvidence = bankEvidence.copy(bank = "google-wallet")
+        val wallet = "com.google.android.apps.walletnfcrel"
+        purchases.add("cl.banco.demo", 12_990, NOW, "draft-1", NOW, bankEvidence)
         val seen = SeenNotices(text("seen-notices"))
         seen.mark("cl.banco.demo", "k1", NOW)
         val before = dir.listFiles().orEmpty().filter { it.name.endsWith(".bin") }.associate { it.name to it.readBytes() }
 
         cipher.failing.set(true)
-        purchases.add("cl.banco.demo", 5_000, NOW, "draft-2", NOW)
-        assertNotNull(purchases.claim("com.google.android.apps.walletnfcrel", 5_000, NOW + 1_000, NOW))
+        purchases.add("cl.banco.demo", 5_000, NOW, "draft-2", NOW, bankEvidence)
+        assertEquals(PurchaseMemory.Match.Review, purchases.match(wallet, 5_000, NOW + 1_000, NOW, walletEvidence, "wallet-1"))
         seen.mark("cl.banco.demo", "k2", NOW)
         before.forEach { (name, bytes) -> assertArrayEquals(name, bytes, File(dir, name).readBytes()) }
         assertTrue(bad().isEmpty())
@@ -125,7 +127,8 @@ class LecturaSeguraTest {
         cipher.failing.set(false)
         // Lo guardado antes del fallo sigue tapando a su espejo y el aviso visto sigue visto
         val freshPurchases = PurchaseMemory(text("purchase-memory"))
-        assertNotNull(freshPurchases.claim("com.google.android.apps.walletnfcrel", 12_990, NOW + 2_000, NOW))
+        val mirror = freshPurchases.match(wallet, 12_990, NOW + 2_000, NOW, walletEvidence, "wallet-2")
+        assertTrue(mirror is PurchaseMemory.Match.Mirror && mirror.entry.draftId == "draft-1")
         assertTrue(SeenNotices(text("seen-notices")).has("cl.banco.demo", "k1", NOW))
         seen.mark("cl.banco.demo", "k3", NOW)
         val freshSeen = SeenNotices(text("seen-notices"))

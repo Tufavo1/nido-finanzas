@@ -37,16 +37,17 @@ class QaAdversarialTest {
         id, ParsedCandidate(1_000L, "Demo", Kind.EXPENSE, Confidence.HIGH, null, "f$id"), created, created, status,
     )
 
-    // RIESGO-06 (a): la ventana de 2 minutos se renueva con cada duplicado y se come compras reales posteriores.
     @Test
-    fun `la ventana de duplicados se mide desde el ultimo gasto GUARDADO, no se renueva con cada repeticion (a)`() {
+    fun `una reentrega exacta no extiende la ventana de revision para otra compra (a)`() {
         val p = processor()
-        assertEquals(Outcome.STORED, p.process(bank, null, purchase, now))   // t = 0
+        val posted = now
+        assertEquals(Outcome.STORED, p.process(bank, null, purchase, posted))
         now += 100_000
-        p.process(bank, null, purchase, now)                                  // t = 100 s: repeticion (descartada)
+        assertEquals(Outcome.DUPLICATE, p.process(bank, null, purchase, posted))
         now += 100_000
-        // t = 200 s: han pasado 200 s desde el gasto guardado; es una compra nueva (otro cafe). Hoy se descarta en silencio.
-        assertEquals("PERDIDA SILENCIOSA: compra real a los 200 s descartada porque la ventana se renovo", Outcome.STORED, p.process(bank, null, purchase, now))
+        assertEquals(Outcome.STORED, p.process(bank, null, purchase, now))
+        assertEquals(2, repo.list().size)
+        assertFalse(repo.list().last().possibleDuplicate)
     }
 
     // (g): la app propia en la lista blanca se alimenta con sus propias notificaciones («$X en Comercio»).
@@ -59,14 +60,15 @@ class QaAdversarialTest {
         assertTrue(repo.list().isEmpty())
     }
 
-    // (g): una notificacion actualizada (mismo aviso, mas detalle) crea dos borradores.
+    // (g): dos avisos sin identidad no prueban que el detalle corresponda al cargo anterior.
     @Test
-    fun `una notificacion actualizada con mas detalle no crea un segundo borrador (g)`() {
+    fun `un aviso sin identidad con mas detalle conserva ambos borradores (g)`() {
         val p = processor()
         p.process(bank, null, "Cargo por $4.000 aprobado en tu tarjeta *0000.", now)
         now += 20_000
         p.process(bank, null, "Compra aprobada por $4.000 en KIOSCO DEMO.", now)
-        assertEquals("el mismo cargo de \$4.000 dentro de 20 s quedo como ${repo.list().size} borradores", 1, repo.list().size)
+        assertEquals(2, repo.list().size)
+        assertTrue(repo.list().last().possibleDuplicate)
     }
 
     // (d): «Guardar» en la notificacion confirma el borrador; si la app no se abre en 7 dias desaparece sin avisar.

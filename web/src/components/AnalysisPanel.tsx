@@ -1,3 +1,5 @@
+import CashForecastCard from './CashForecastCard'
+import type { CashForecast } from '../lib/cashForecast'
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Household } from '../App'
@@ -22,6 +24,7 @@ import Logo from './Logo'
 import { Rich } from '../lib/rich'
 
 interface Props {
+  forecast?: CashForecast | null
   hh: Household
   data: HouseholdData
   month: Date
@@ -133,14 +136,14 @@ function FlowCard({ f, isCurrent }: { f: NonNullable<Numbers['flow']>; isCurrent
             <span className="num strong">{money(f.safeDaily)}</span>
           </div>
         )}
-        <div className="row between">
-          <span className="muted">
-            {f.outlook < 0 ? (isCurrent ? 'A fin de mes te faltarían' : 'Te faltaron') : isCurrent ? 'A fin de mes ahorrarías' : 'Ahorraste'}
-          </span>
-          <span className={f.outlook < 0 ? 'num strong over' : 'num strong'}>
-            {money(Math.abs(f.outlook))} · {pct < 0 ? '−' : ''}{Math.abs(pct)} %
-          </span>
-        </div>
+        {!isCurrent && (
+          <div className="row between">
+            <span className="muted">{f.outlook < 0 ? 'Te faltaron' : 'Ahorraste'}</span>
+            <span className={f.outlook < 0 ? 'num strong over' : 'num strong'}>
+              {money(Math.abs(f.outlook))} · {pct < 0 ? '−' : ''}{Math.abs(pct)} %
+            </span>
+          </div>
+        )}
       </div>
     </section>
   )
@@ -324,8 +327,8 @@ function PlanCard({ plan }: { plan: Plan }) {
 }
 
 /** Tu análisis personal: en qué se va tu plata, cómo vas y qué mejorar. Se calcula solo. */
-export default function AnalysisPanel({ hh, data, month, onGoSalary }: Props) {
-  const { built, failed, retry } = useAnalysisBuild(hh, data, month)
+export default function AnalysisPanel({ hh, data, month, forecast, onGoSalary }: Props) {
+  const { built, failed, retry } = useAnalysisBuild(hh, data, month, forecast)
   const a = built?.a ?? null
   const n = built?.n ?? null
   const up = built?.u ?? null
@@ -338,35 +341,28 @@ export default function AnalysisPanel({ hh, data, month, onGoSalary }: Props) {
   const [openExtra, setOpenExtra] = useState<string | null>(null)
   const desktop = useDesktop()
 
-  if (failed) {
+  if (failed || !a || !n || !a.hasData) {
     return (
-      <section className="card">
-        <strong>No se pudo calcular tu análisis</strong>
-        <span className="muted">Revisa tu conexión e inténtalo de nuevo.</span>
-        <button type="button" className="btn small" onClick={retry}>
-          Reintentar
-        </button>
-      </section>
-    )
-  }
-  if (!a || !n) {
-    return (
-      <section className="card">
-        <span className="muted" role="status">
-          Calculando tu análisis…
-        </span>
-      </section>
-    )
-  }
-  if (!a.hasData) {
-    return (
-      <section className="card empty">
-        <Logo size={44} animate />
-        <strong>Aún no hay gastos para analizar</strong>
-        <span className="muted">
-          Registra tus gastos con el botón + y aquí verás en qué se va tu plata, cómo vas y qué puedes mejorar. Todo se calcula solo.
-        </span>
-      </section>
+      <>
+        {forecast && <CashForecastCard forecast={forecast} />}
+        {failed ? (
+          <section className="card">
+            <strong>No se pudo calcular tu análisis</strong>
+            <span className="muted">Revisa tu conexión e inténtalo de nuevo.</span>
+            <button type="button" className="btn small" onClick={retry}>Reintentar</button>
+          </section>
+        ) : !a || !n ? (
+          <section className="card">
+            <span className="muted" role="status">Calculando tu análisis…</span>
+          </section>
+        ) : (
+          <section className="card empty">
+            <Logo size={44} animate />
+            <strong>Aún no hay gastos para analizar</strong>
+            <span className="muted">Registra tus gastos con el botón + para ver tu análisis.</span>
+          </section>
+        )}
+      </>
     )
   }
 
@@ -400,6 +396,7 @@ export default function AnalysisPanel({ hh, data, month, onGoSalary }: Props) {
       ),
     })
   }
+  if (forecast) items.push({ key: 'forecast', title: forecast.reasons.length ? 'Pronóstico parcial' : 'Pronóstico de cierre', figure: money(forecast.endOfMonth), body: <CashForecastCard forecast={forecast} /> })
   if (up && (up.events.length > 0 || up.endOfMonth !== null)) {
     const end = up.endOfMonth
     items.push({

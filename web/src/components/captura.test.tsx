@@ -26,12 +26,12 @@ describe('DetectedInbox', () => {
     expect(html).toContain('role="alert"')
     expect(html).toContain('Reintentar')
   })
-  it('cada gasto muestra monto, comercio, categoría sugerida, cuota y las tres acciones', () => {
+  it('cada gasto muestra monto, comercio, categoría sugerida, cuota, estado y acción de revisión', () => {
     const html = renderToStaticMarkup(<DetectedInbox {...base} drafts={[draft]} failed={false} />)
     expect(html).toContain('Almacen Demo')
     expect(html).toContain('Categoría sugerida: Supermercado')
     expect(html).toContain('Cuota 1 de 3')
-    for (const a of ['>Guardar<', 'Cambiar categoría', 'Ignorar']) expect(html).toContain(a)
+    for (const a of ['Detectado', 'Revisar y guardar', 'Ignorar']) expect(html).toContain(a)
   })
   it('sin categoría sugerida (comercio nuevo) no hay Guardar directo: pide revisar', () => {
     const html = renderToStaticMarkup(<DetectedInbox {...base} history={[]} drafts={[{ ...draft, merchant: 'Comercio Nuevo' }]} failed={false} />)
@@ -85,9 +85,9 @@ describe('origen del gasto', () => {
 })
 
 describe('guardados automáticamente en la bandeja', () => {
-  it('se marcan «Guardado automático» y ofrecen Deshacer', () => {
+  it('muestran «Por enviar» hasta la confirmación y ofrecen Deshacer', () => {
     const html = renderToStaticMarkup(<DetectedInbox {...base} drafts={[]} failed={false} autoSaved={[{ id: 'x', amount: 4_500, note: 'Cafe Demo', at: 1, synced: false }]} onUndoAuto={noop} />)
-    expect(html).toContain('Guardado automático')
+    expect(html).toContain('Por enviar')
     expect(html).toContain('Deshacer')
     expect(html).toContain('Cafe Demo')
     expect(html).toContain('se enviará solo')

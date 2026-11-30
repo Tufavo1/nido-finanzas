@@ -132,6 +132,22 @@ class CifradoRonda5Test {
     }
 
     @Test
+    fun `una cola ilegible sigue en disco y nunca se presenta como vacia`() {
+        val cipher = JvmAesCipher()
+        val key = "queue-hogar"
+        val fresh = "gasto-sintetico"
+        store(cipher).set(key, fresh)
+        val unreadable = store(JvmAesCipher())
+
+        repeat(2) {
+            val result = runCatching { unreadable.get(key, preserveUnreadable = true) }
+            assertTrue(result.isFailure)
+        }
+        assertEquals(fresh, store(cipher).get(key, preserveUnreadable = true))
+        assertNull(store(cipher).get("queue-ausente", preserveUnreadable = true))
+    }
+
+    @Test
     fun `un cipher que lanza en todo no tumba borradores, registro, diagnostico ni vistos`() {
         val broken = BrokenCipher()
         val repo = EncryptedDraftRepository(MemoryStorage().apply { bytes = ByteArray(40) { 1 } }, broken) { 1L }
