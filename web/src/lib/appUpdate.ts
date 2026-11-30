@@ -91,6 +91,7 @@ export function updateErrorInfo(e: unknown): UpdateErrorInfo {
     return { kind: 'retry', text: 'Esta versión tiene otra firma y Android no la instala sobre la tuya. Desinstala Contigo e instala la nueva (tus datos están en tu cuenta).', short: 'La firma no coincide.' }
   if (code === 'WRONG_PACKAGE') return { kind: 'retry', text: 'El archivo descargado no corresponde a Contigo, así que no se instaló.', short: 'Archivo incorrecto.' }
   if (code === 'DOWNGRADE') return { kind: 'retry', text: 'Ya tienes esta versión o una más nueva.', short: 'Ya estás al día.' }
+  if (code === 'INSTALL_CANCELLED') return { kind: 'retry', text: 'La instalación se canceló. Puedes volver a intentarlo.', short: 'Instalación cancelada.' }
   if (code === 'INSTALL_FAILED') return { kind: 'retry', text: 'Android rechazó la instalación. Inténtalo de nuevo; si sigue igual, descarga el archivo desde GitHub.', short: 'Android no la instaló.' }
   return { kind: 'retry', text: 'No se pudo actualizar. Inténtalo de nuevo en un momento.', short: 'Inténtalo de nuevo.' }
 }

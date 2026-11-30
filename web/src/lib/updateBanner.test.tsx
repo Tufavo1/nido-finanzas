@@ -5,15 +5,15 @@ import { bannerView } from './updateBanner'
 import { updateErrorInfo } from './appUpdate'
 import { UpdateBannerView } from '../components/NativeUpdateBanner'
 
-const h = vi.hoisted(() => ({ native: true, check: vi.fn(), download: vi.fn(), install: vi.fn(), store: new Map<string, string>() }))
+const h = vi.hoisted(() => ({ native: true, check: vi.fn(), download: vi.fn(), install: vi.fn(), listen: vi.fn(async (_event: string, _cb: (e: { status: string }) => void) => ({ remove: async () => undefined })), store: new Map<string, string>() }))
 vi.mock('./nativeBridge', async (orig) => ({
   ...(await orig<typeof import('./nativeBridge')>()),
   isNativeApp: () => h.native,
-  ContigoNative: { checkForUpdate: h.check, downloadUpdate: h.download, installUpdate: h.install, addListener: async () => ({ remove: async () => undefined }), openInstallSettings: async () => undefined },
+  ContigoNative: { checkForUpdate: h.check, downloadUpdate: h.download, installUpdate: h.install, addListener: h.listen, openInstallSettings: async () => undefined },
 }))
 vi.stubGlobal('localStorage', { getItem: (k: string) => h.store.get(k) ?? null, setItem: (k: string, v: string) => void h.store.set(k, v), removeItem: (k: string) => void h.store.delete(k) })
 
-import { checkUpdates, dismissBanner, postponeUpdate, setUpdateSuppressed, startUpdate } from './appUpdateStore'
+import { checkUpdates, dismissBanner, postponeUpdate, startUpdate } from './appUpdateStore'
 import * as store from './appUpdateStore'
 
 const base = { phase: 'idle', info: { available: true, versionName: '1.4.0' }, percent: null, error: null, dismissed: false, suppressed: false } as const
@@ -77,6 +77,7 @@ describe('store del banner', () => {
   beforeEach(() => {
     h.native = true
     h.store.clear()
+    h.listen.mockClear()
     h.check.mockReset().mockResolvedValue({ available: true, versionName: '1.4.0' })
     h.download.mockReset().mockResolvedValue(undefined)
     h.install.mockReset().mockResolvedValue(undefined)
@@ -92,16 +93,31 @@ describe('store del banner', () => {
     await checkUpdates()
     expect(h.check).toHaveBeenCalledTimes(2)
   })
-  it('«Más tarde» de la hoja no lo oculta para siempre: el banner sigue mostrando la versión', async () => {
+  it('«Más tarde» evita el aviso automático para la misma versión', async () => {
     await checkUpdates()
     postponeUpdate()
     expect(h.store.get('contigo-update-later')).toBe('1.4.0')
-    setUpdateSuppressed(false)
+    h.store.delete('contigo-update-checked')
+    await checkUpdates()
+    await startUpdate()
+    expect(h.download).not.toHaveBeenCalled()
+    await checkUpdates(true)
+    await startUpdate()
+    expect(h.download).toHaveBeenCalledOnce()
+    h.listen.mock.calls.find(([event]) => event === 'updateInstall')?.[1]({ status: 'installed' })
   })
   it('descargar y abrir el instalador usa las funciones existentes', async () => {
     await checkUpdates()
     await startUpdate()
     expect(h.download).toHaveBeenCalledOnce()
     expect(h.install).toHaveBeenCalledOnce()
+    await startUpdate()
+    await checkUpdates(true)
+    expect(h.download).toHaveBeenCalledOnce()
+    expect(h.check).toHaveBeenCalledOnce()
+    h.listen.mock.calls.find(([event]) => event === 'updateInstall')?.[1]({ status: 'cancelled' })
+    await startUpdate()
+    expect(h.download).toHaveBeenCalledTimes(2)
+    h.listen.mock.calls.filter(([event]) => event === 'updateInstall').at(-1)?.[1]({ status: 'installed' })
   })
 })

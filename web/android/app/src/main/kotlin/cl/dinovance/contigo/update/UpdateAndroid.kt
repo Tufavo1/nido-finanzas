@@ -44,8 +44,12 @@ class PackageApkInspector(private val context: Context) : ApkInspector {
 
     @Suppress("DEPRECATION")
     override fun sameSignature(file: File): Boolean {
-        val mine = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners?.map { it.toByteArray().toList() }?.toSet()
-        val theirs = archive(file, PackageManager.GET_SIGNING_CERTIFICATES)?.signingInfo?.apkContentsSigners?.map { it.toByteArray().toList() }?.toSet()
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        fun signers(info: android.content.pm.PackageInfo?) =
+            (if (Build.VERSION.SDK_INT >= 28) info?.signingInfo?.apkContentsSigners else info?.signatures)
+                ?.map { it.toByteArray().toList() }?.toSet()
+        val mine = signers(pm.getPackageInfo(context.packageName, flags))
+        val theirs = signers(archive(file, flags))
         return mine != null && theirs != null && mine.isNotEmpty() && mine == theirs
     }
 }
@@ -64,16 +68,18 @@ class InstallResultReceiver : BroadcastReceiver() {
                 // El sistema pide confirmar la actualizacion: se abre su pantalla
                 @Suppress("DEPRECATION")
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-                confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (confirm != null) context.startActivity(confirm)
-                UpdateEvents.onInstall?.invoke("confirm", null)
+                try {
+                    if (confirm == null) throw IllegalStateException("Falta confirmación del instalador")
+                    context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    UpdateEvents.onInstall?.invoke("confirm", null)
+                } catch (_: RuntimeException) {
+                    cleanup(context)
+                    UpdateEvents.onInstall?.invoke("failed", UpdateError.INSTALL_FAILED.name)
+                }
             }
             PackageInstaller.STATUS_SUCCESS -> { cleanup(context); UpdateEvents.onInstall?.invoke("installed", null) }
-            else -> {
-                cleanup(context)
-                val code = if (status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE) UpdateError.WRONG_SIGNATURE else UpdateError.INSTALL_FAILED
-                UpdateEvents.onInstall?.invoke("failed", code.name)
-            }
+            PackageInstaller.STATUS_FAILURE_ABORTED -> { cleanup(context); UpdateEvents.onInstall?.invoke("cancelled", null) }
+            else -> { cleanup(context); UpdateEvents.onInstall?.invoke("failed", UpdateError.INSTALL_FAILED.name) }
         }
     }
 

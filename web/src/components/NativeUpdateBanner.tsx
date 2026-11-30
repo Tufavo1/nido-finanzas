@@ -27,7 +27,7 @@ export function UpdateBannerView({ view, onUpdate, onLater, onAllow }: ViewProps
             <span className="small-text">{view.percent === null ? 'Descargando…' : `Descargando… ${view.percent} %`}</span>
           </>
         )}
-        {view.kind === 'ready' && <span className="small-text">Listo: abriendo el instalador…</span>}
+        {view.kind === 'ready' && <span className="small-text">Confirma la instalación en la pantalla de Android.</span>}
         {view.kind === 'error' && (
           <span className="small-text over" role="alert">
             {view.text}
@@ -71,7 +71,7 @@ export function UpdateBannerView({ view, onUpdate, onLater, onAllow }: ViewProps
   )
 }
 
-/** Banner fijo de la app Android: aparece mientras haya una versión nueva; «Después» lo oculta solo en esta sesión. */
+/** Banner fijo de la app Android: muestra la actualización y el estado del instalador. */
 export default function NativeUpdateBanner() {
   const u = useUpdateState()
   return <UpdateBannerView view={bannerView(u, isNativeApp())} onUpdate={() => void startUpdate()} onLater={dismissBanner} onAllow={openInstallPermission} />

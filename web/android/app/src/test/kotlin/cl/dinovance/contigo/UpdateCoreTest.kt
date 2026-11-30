@@ -161,6 +161,7 @@ class UpdateCoreTest {
         assertEquals(UpdateError.WRONG_PACKAGE, err { service(Inspector(pkg = "com.otra.app")).first.download(info) { _, _ -> } })
         assertEquals(UpdateError.DOWNGRADE, err { service(Inspector(code = 10_200)).first.download(info) { _, _ -> } })
         assertEquals(UpdateError.DOWNGRADE, err { service(Inspector(code = 100)).first.download(info) { _, _ -> } })
+        assertEquals(UpdateError.INVALID_FORMAT, err { service(Inspector(code = 10_301)).first.download(info) { _, _ -> } })
         assertEquals(UpdateError.WRONG_SIGNATURE, err { service(Inspector(sig = false)).first.download(info) { _, _ -> } })
         assertEquals(UpdateError.INVALID_FORMAT, err { service(hashText = "<html>").first.download(info) { _, _ -> } })
     }
